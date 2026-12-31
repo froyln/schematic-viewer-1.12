@@ -37,6 +37,8 @@ export interface EngineCallbacks {
   onBackendChange?: (mode: BackendMode, fallbackReason?: string) => void;
   onStatsChange?: (stats: { quads: number; visibleBlocks: number; buildMs: number; backend: BackendMode }) => void;
   onCameraChange?: (yawRad: number) => void;
+  /** Returns true when a modal or overlay should block WASD flight input */
+  isInputBlocked?: () => boolean;
 }
 
 export class SchematicViewerEngine {
@@ -65,12 +67,14 @@ export class SchematicViewerEngine {
 
   private inventoryByPos = new Map<string, ContainerInventory>();
   private inventoryByEntity = new Map<number, ContainerInventory>();
+  private allContainerPositions: Array<[number, number, number]> = [];
   private signByPos = new Map<string, string>();
   private dirty = true;
   private rafId = 0;
   private keysDown = new Set<string>();
   private onKeyDownHandler: ((e: KeyboardEvent) => void) | null = null;
   private onKeyUpHandler: ((e: KeyboardEvent) => void) | null = null;
+  private onBlurHandler: (() => void) | null = null;
   private dragging: 'orbit' | 'pan' | null = null;
   private dragMoved = false;
   private lastPointer = { x: 0, y: 0 };
@@ -184,10 +188,30 @@ export class SchematicViewerEngine {
     for (const sg of loaded.signs) {
       this.signByPos.set(blockKey(sg.position[0], sg.position[1], sg.position[2]), sg.lines.filter(Boolean).join(' / '));
     }
-    this.overlays.containerPositions = cPos;
+    this.allContainerPositions = cPos;
+    this.syncSlicedOverlays();
 
     this.camera.fitBounds(loaded.schematic.width, loaded.schematic.height, loaded.schematic.length, preset);
     this.rebuildGeometry();
+  }
+
+  private syncSlicedOverlays(): void {
+    const sl = this.slice;
+    const s = this.loaded?.schematic;
+    this.overlays.containerPositions = this.allContainerPositions.filter(([x, y, z]) => {
+      if (x < sl.minX || x > sl.maxX || y < sl.minY || y > sl.maxY || z < sl.minZ || z > sl.maxZ) return false;
+      if (s?.regionIndex) {
+        const idx = (y * s.length + z) * s.width + x;
+        if (!s.regions[s.regionIndex[idx]]?.enabled) return false;
+      }
+      return true;
+    });
+    if (this.overlays.selectedPos) {
+      const [sx, sy, sz] = this.overlays.selectedPos;
+      if (sx < sl.minX || sx > sl.maxX || sy < sl.minY || sy > sl.maxY || sz < sl.minZ || sz > sl.maxZ) {
+        this.overlays.selectedPos = null;
+      }
+    }
   }
 
   getLoadedSchematic(): LoadedSchematic | null {
@@ -211,6 +235,7 @@ export class SchematicViewerEngine {
     };
     this.overlays.gridY = this.slice.minY;
     this.overlays.hoverPos = null;
+    this.syncSlicedOverlays();
     this.callbacks.onHover?.(null);
     this.rebuildGeometry();
   }
@@ -227,6 +252,7 @@ export class SchematicViewerEngine {
     if (this.loaded.schematic.regions[index]) {
       this.loaded.schematic.regions[index].enabled = enabled;
       this.overlays.hoverPos = null;
+      this.syncSlicedOverlays();
       this.callbacks.onHover?.(null);
       this.rebuildGeometry();
     }
@@ -496,13 +522,21 @@ export class SchematicViewerEngine {
     this.onKeyDownHandler = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (this.callbacks.isInputBlocked?.()) {
+        this.keysDown.clear();
+        return;
+      }
       this.keysDown.add(e.code);
     };
     this.onKeyUpHandler = (e: KeyboardEvent) => {
       this.keysDown.delete(e.code);
     };
+    this.onBlurHandler = () => {
+      this.keysDown.clear();
+    };
     window.addEventListener('keydown', this.onKeyDownHandler);
     window.addEventListener('keyup', this.onKeyUpHandler);
+    window.addEventListener('blur', this.onBlurHandler);
   }
 
   private startLoop(): void {
@@ -511,20 +545,24 @@ export class SchematicViewerEngine {
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
 
-      // WASD + Space/Shift smooth camera flight
-      let fwd = 0,
-        strafe = 0,
-        vert = 0;
-      if (this.keysDown.has('KeyW')) fwd += 1;
-      if (this.keysDown.has('KeyS')) fwd -= 1;
-      if (this.keysDown.has('KeyD')) strafe += 1;
-      if (this.keysDown.has('KeyA')) strafe -= 1;
-      if (this.keysDown.has('Space') || this.keysDown.has('KeyE')) vert += 1;
-      if (this.keysDown.has('ShiftLeft') || this.keysDown.has('KeyQ')) vert -= 1;
-      if (fwd || strafe || vert) {
-        const speed = Math.max(6, this.camera.distance * 0.65) * dt;
-        this.camera.moveFly(fwd, strafe, vert, speed);
-        this.dirty = true;
+      if (this.callbacks.isInputBlocked?.()) {
+        this.keysDown.clear();
+      } else {
+        // WASD + Space/Shift smooth camera flight
+        let fwd = 0,
+          strafe = 0,
+          vert = 0;
+        if (this.keysDown.has('KeyW')) fwd += 1;
+        if (this.keysDown.has('KeyS')) fwd -= 1;
+        if (this.keysDown.has('KeyD')) strafe += 1;
+        if (this.keysDown.has('KeyA')) strafe -= 1;
+        if (this.keysDown.has('Space') || this.keysDown.has('KeyE')) vert += 1;
+        if (this.keysDown.has('ShiftLeft') || this.keysDown.has('KeyQ')) vert -= 1;
+        if (fwd || strafe || vert) {
+          const speed = Math.max(6, this.camera.distance * 0.65) * dt;
+          this.camera.moveFly(fwd, strafe, vert, speed);
+          this.dirty = true;
+        }
       }
 
       if (this.dirty) {
@@ -539,6 +577,7 @@ export class SchematicViewerEngine {
     cancelAnimationFrame(this.rafId);
     if (this.onKeyDownHandler) window.removeEventListener('keydown', this.onKeyDownHandler);
     if (this.onKeyUpHandler) window.removeEventListener('keyup', this.onKeyUpHandler);
+    if (this.onBlurHandler) window.removeEventListener('blur', this.onBlurHandler);
     this.resizeObserver.disconnect();
     this.backend.dispose();
   }

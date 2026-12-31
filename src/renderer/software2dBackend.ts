@@ -20,10 +20,10 @@ const BUCKET_COUNT = 4096;
  * High-speed Pure Canvas 2D software 3D renderer — ZERO WebGL required!
  *
  * Performance & quality engineering:
+ *  - Structure-of-Arrays (SoA) flat Float32Arrays for quad vertices/centroids/normals (zero pointer chasing)
  *  - Pre-projection 3D backface dot-product culling skips ~50% of quads before matrix math
- *  - Reusable flat typed arrays + O(N) 4096-bucket counting sort (zero per-frame JS object GC!)
- *  - Smart micro-quad LOD: quads smaller than 24px² (common on 40k+ block builds) rasterize
- *    as crisp average-color flat polygons while close/medium faces draw authentic pixel-art textures
+ *  - Zero per-frame JS object allocation + O(N) 4096-bucket counting sort
+ *  - Precomputed CSS fill strings + consecutive fillStyle path batching for micro-quad LOD on 40k+ builds
  *  - Depth-occluded 1-block segmented coordinate axes sorted directly with block quads
  *  - Per-pixel alpha-preserving shaded tile cache + exact UV rotation/flip affine mapping
  */
@@ -35,12 +35,19 @@ export class Software2DRendererBackend implements RendererBackend {
   private atlasPixels: Uint8ClampedArray | null = null;
   private atlasW = 0;
   private quads: SoftwareQuad[] = [];
-  private quadAvgRgba: Uint8Array = new Uint8Array(0); // 4 bytes [r,g,b,a] per quad for micro-quad LOD
   private cssW = 800;
   private cssH = 600;
+  private requestedDpr = 1;
   private dpr = 1;
 
-  // Reusable flat typed buffers (zero per-frame object allocation)
+  // Structure-of-Arrays (SoA) geometry for cache-friendly tight projection loops
+  private qVerts = new Float32Array(0); // 12 floats/quad
+  private qCentroids = new Float32Array(0); // 3 floats/quad
+  private qNormals = new Float32Array(0); // 3 floats/quad
+  private qFlags = new Uint8Array(0); // bit 0: doubleSided, bit 1: cutout, bit 2: translucent, bit 3: visibleAvgAlpha
+  private qFillStyles: string[] = [];
+
+  // Reusable flat typed projection buffers (zero per-frame GC)
   private cap = 0;
   private px0 = new Float32Array(0);
   private py0 = new Float32Array(0);
@@ -148,27 +155,66 @@ export class Software2DRendererBackend implements RendererBackend {
     this.sortedEntries = new Int32Array(next + 128);
   }
 
+  private syncCanvasResolution(): void {
+    // Use crisp 1.0 DPR on very large builds (>25k quads) to cut pixel rasterization work by >2x
+    const effectiveDpr = this.quads.length > 25000 ? 1 : Math.min(this.requestedDpr, 1.5);
+    this.dpr = effectiveDpr;
+    const targetW = Math.max(1, Math.round(this.cssW * this.dpr));
+    const targetH = Math.max(1, Math.round(this.cssH * this.dpr));
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+  }
+
   resize(width: number, height: number, dpr = window.devicePixelRatio || 1): void {
     this.cssW = Math.max(1, width);
     this.cssH = Math.max(1, height);
-    this.dpr = Math.min(dpr, 1.5);
-    this.canvas.width = Math.round(this.cssW * this.dpr);
-    this.canvas.height = Math.round(this.cssH * this.dpr);
+    this.requestedDpr = dpr;
+    this.syncCanvasResolution();
   }
 
   setGeometry(geom: BuiltSceneGeometry): void {
     this.quads = geom.softwareQuads;
     const n = this.quads.length;
     this.ensureCapacity(n);
-    this.quadAvgRgba = new Uint8Array(n * 4);
+    this.syncCanvasResolution();
+
+    this.qVerts = new Float32Array(n * 12);
+    this.qCentroids = new Float32Array(n * 3);
+    this.qNormals = new Float32Array(n * 3);
+    this.qFlags = new Uint8Array(n);
+    this.qFillStyles = new Array<string>(n);
+
     for (let i = 0; i < n; i++) {
       const q = this.quads[i];
+      const vo = i * 12;
+      const v = q.v;
+      for (let k = 0; k < 12; k++) this.qVerts[vo + k] = v[k];
+      const co = i * 3;
+      this.qCentroids[co] = q.cx;
+      this.qCentroids[co + 1] = q.cy;
+      this.qCentroids[co + 2] = q.cz;
+      this.qNormals[co] = q.nx;
+      this.qNormals[co + 1] = q.ny;
+      this.qNormals[co + 2] = q.nz;
+
       const [ar, ag, ab, aa] = this.getAvgColor(q.atlasRect);
-      const o = i * 4;
-      this.quadAvgRgba[o] = Math.min(255, Math.round(ar * q.r));
-      this.quadAvgRgba[o + 1] = Math.min(255, Math.round(ag * q.g));
-      this.quadAvgRgba[o + 2] = Math.min(255, Math.round(ab * q.b));
-      this.quadAvgRgba[o + 3] = aa;
+      // Quantize RGB slightly (steps of 4) so adjacent blocks share identical fillStyle strings for batching!
+      const r = Math.min(255, Math.round((ar * q.r) / 4) * 4);
+      const g = Math.min(255, Math.round((ag * q.g) / 4) * 4);
+      const b = Math.min(255, Math.round((ab * q.b) / 4) * 4);
+      this.qFillStyles[i] =
+        aa >= 250
+          ? `rgb(${r},${g},${b})`
+          : `rgba(${r},${g},${b},${(aa / 255).toFixed(2)})`;
+
+      let flags = 0;
+      if (q.doubleSided) flags |= 1;
+      if (q.layer === 'cutout') flags |= 2;
+      if (q.layer === 'translucent') flags |= 4;
+      if (aa >= 8) flags |= 8;
+      this.qFlags[i] = flags;
     }
   }
 
@@ -373,7 +419,6 @@ export class Software2DRendererBackend implements RendererBackend {
       }
       ctx.stroke();
 
-      // Chunk boundaries (every 16 blocks)
       ctx.beginPath();
       ctx.strokeStyle = 'rgba(130, 122, 102, 0.75)';
       ctx.lineWidth = Math.max(1, this.dpr * 1.0);
@@ -382,7 +427,7 @@ export class Software2DRendererBackend implements RendererBackend {
       ctx.stroke();
     }
 
-    // 2. Build depth-sorted 1-block coordinate axis segments (so blocks occlude axes just like WebGL!)
+    // 2. Depth-sorted 1-block coordinate axis segments
     const axisSegments: AxisSegment[] = [];
     if (overlays.showAxes) {
       const axisLen = Math.max(3, Math.min(12, Math.round(Math.max(overlays.gridWidth, overlays.gridLength) * 0.45)));
@@ -403,10 +448,12 @@ export class Software2DRendererBackend implements RendererBackend {
       pushAxis(0, 0, 1, '#4a86dc');
     }
 
-    // 3. Project & cull voxel quads using zero-allocation typed arrays + 3D pre-projection backface culling
-    const quads = this.quads;
-    const totalQ = quads.length;
-    this.ensureCapacity(totalQ);
+    // 3. Tight SoA projection loop + 3D pre-projection backface culling
+    const totalQ = this.quads.length;
+    const qVerts = this.qVerts;
+    const qCentroids = this.qCentroids;
+    const qNormals = this.qNormals;
+    const qFlags = this.qFlags;
 
     const px0 = this.px0, py0 = this.py0;
     const px1 = this.px1, py1 = this.py1;
@@ -420,28 +467,29 @@ export class Software2DRendererBackend implements RendererBackend {
     let maxKey = -Infinity;
 
     for (let i = 0; i < totalQ; i++) {
-      const q = quads[i];
+      const co = i * 3;
+      const cx = qCentroids[co], cy = qCentroids[co + 1], cz = qCentroids[co + 2];
 
-      // Pre-projection 3D backface culling skips ~50% of quads BEFORE matrix math!
-      if (!q.doubleSided) {
+      if ((qFlags[i] & 1) === 0) {
+        const nx = qNormals[co], ny = qNormals[co + 1], nz = qNormals[co + 2];
         if (isOrtho) {
-          if (q.nx * cdx + q.ny * cdy + q.nz * cdz > 0.001) continue;
+          if (nx * cdx + ny * cdy + nz * cdz > 0.001) continue;
         } else {
-          if ((camX - q.cx) * q.nx + (camY - q.cy) * q.ny + (camZ - q.cz) * q.nz <= 0) continue;
+          if ((camX - cx) * nx + (camY - cy) * ny + (camZ - cz) * nz <= 0) continue;
         }
       }
 
-      const v = q.v;
-      const vx0 = v[0], vy0 = v[1], vz0 = v[2];
+      const vo = i * 12;
+      const vx0 = qVerts[vo], vy0 = qVerts[vo + 1], vz0 = qVerts[vo + 2];
       const cw0 = m3 * vx0 + m7 * vy0 + m11 * vz0 + m15;
       if (!isOrtho && cw0 <= 0.1) continue;
-      const vx1 = v[3], vy1 = v[4], vz1 = v[5];
+      const vx1 = qVerts[vo + 3], vy1 = qVerts[vo + 4], vz1 = qVerts[vo + 5];
       const cw1 = m3 * vx1 + m7 * vy1 + m11 * vz1 + m15;
       if (!isOrtho && cw1 <= 0.1) continue;
-      const vx2 = v[6], vy2 = v[7], vz2 = v[8];
+      const vx2 = qVerts[vo + 6], vy2 = qVerts[vo + 7], vz2 = qVerts[vo + 8];
       const cw2 = m3 * vx2 + m7 * vy2 + m11 * vz2 + m15;
       if (!isOrtho && cw2 <= 0.1) continue;
-      const vx3 = v[9], vy3 = v[10], vz3 = v[11];
+      const vx3 = qVerts[vo + 9], vy3 = qVerts[vo + 10], vz3 = qVerts[vo + 11];
       const cw3 = m3 * vx3 + m7 * vy3 + m11 * vz3 + m15;
       if (!isOrtho && cw3 <= 0.1) continue;
 
@@ -461,19 +509,16 @@ export class Software2DRendererBackend implements RendererBackend {
       const sx3 = ((m0 * vx3 + m4 * vy3 + m8 * vz3 + m12) * inv3 + 1) * halfW;
       const sy3 = (1 - (m1 * vx3 + m5 * vy3 + m9 * vz3 + m13) * inv3) * halfH;
 
-      // Fast viewport bounds rejection
       if ((sx0 < 0 && sx1 < 0 && sx2 < 0 && sx3 < 0) || (sx0 > W && sx1 > W && sx2 > W && sx3 > W)) continue;
       if ((sy0 < 0 && sy1 < 0 && sy2 < 0 && sy3 < 0) || (sy0 > H && sy1 > H && sy2 > H && sy3 > H)) continue;
 
-      // Screen-space winding double-check for non-double-sided quads
-      if (!q.doubleSided) {
-        const cross = (sx1 - sx0) * (sy2 - sy0) - (sy1 - sy0) * (sx2 - sx0);
-        if (cross >= 0.15) continue;
+      if ((qFlags[i] & 1) === 0) {
+        if ((sx1 - sx0) * (sy2 - sy0) - (sy1 - sy0) * (sx2 - sx0) >= 0.15) continue;
       }
 
       const sk = isOrtho
-        ? q.cx * cdx + q.cy * cdy + q.cz * cdz
-        : Math.abs(q.cx - camX) + Math.abs(q.cy - camY) + Math.abs(q.cz - camZ);
+        ? cx * cdx + cy * cdy + cz * cdz
+        : Math.abs(cx - camX) + Math.abs(cy - camY) + Math.abs(cz - camZ);
 
       px0[visCount] = sx0; py0[visCount] = sy0;
       px1[visCount] = sx1; py1[visCount] = sy1;
@@ -492,7 +537,7 @@ export class Software2DRendererBackend implements RendererBackend {
       if (sk > maxKey) maxKey = sk;
     }
 
-    // 4. O(N) 4096-bucket counting sort (largest sortKey = farthest -> bucket 0; nearest -> bucket 4095)
+    // 4. O(N) 4096-bucket counting sort
     const totalDraw = visCount + axisSegments.length;
     if (this.sortedEntries.length < totalDraw) {
       this.sortedEntries = new Int32Array(totalDraw + 256);
@@ -529,16 +574,26 @@ export class Software2DRendererBackend implements RendererBackend {
       sorted[bucketOffsets[b]++] = -(s + 1);
     }
 
-    // 5. Rasterize sorted quads & depth-occluded axis segments
-    // Micro-quad LOD threshold scales smoothly for huge 40k+ block builds while keeping closeups 100% textured
-    const flatAreaThreshold = visCount > 24000 ? 180 : visCount > 10000 ? 55 : 14;
-    const avgRgba = this.quadAvgRgba;
+    // 5. Rasterize sorted quads with consecutive fillStyle path batching for flat LOD
+    const flatAreaThreshold = visCount > 22000 ? 220 : visCount > 10000 ? 60 : 14;
+    const minArea = visCount > 22000 ? 1.0 : 0.25;
+    const fillStyles = this.qFillStyles;
+    const quads = this.quads;
+
+    let batchStyle = '';
+    const flushBatch = () => {
+      if (batchStyle) {
+        ctx.fillStyle = batchStyle;
+        ctx.fill();
+        batchStyle = '';
+      }
+    };
 
     ctx.imageSmoothingEnabled = false;
     for (let idx = 0; idx < totalDraw; idx++) {
       const entry = sorted[idx];
       if (entry < 0) {
-        // Depth-occluded 1-block axis segment
+        flushBatch();
         const seg = axisSegments[-entry - 1];
         ctx.beginPath();
         ctx.strokeStyle = seg.color;
@@ -556,31 +611,44 @@ export class Software2DRendererBackend implements RendererBackend {
       const dx1 = x3 - x0, dy1 = y3 - y0;
       const dx2 = x1 - x0, dy2 = y1 - y0;
       const screenArea = Math.abs(dx1 * dy2 - dy1 * dx2);
-      if (screenArea < 0.25) continue;
+      if (screenArea < minArea) continue;
 
       const qIndex = visQuadIdx[entry];
-      const q = quads[qIndex];
+      const flags = qFlags[qIndex];
 
-      // Fast flat-shaded LOD for tiny distant quads (massive 15-30x speedup on 40k+ block builds!)
-      if (screenArea < flatAreaThreshold && q.layer !== 'cutout') {
-        const o = qIndex * 4;
-        const aByte = avgRgba[o + 3];
-        if (aByte < 8) continue;
-        ctx.fillStyle =
-          aByte >= 250
-            ? `rgb(${avgRgba[o]},${avgRgba[o + 1]},${avgRgba[o + 2]})`
-            : `rgba(${avgRgba[o]},${avgRgba[o + 1]},${avgRgba[o + 2]},${(aByte / 255).toFixed(2)})`;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.lineTo(x3, y3);
-        ctx.closePath();
-        ctx.fill();
+      // Batched flat-shaded LOD for micro/distant quads (massive speedup on 40k+ builds)
+      if (screenArea < flatAreaThreshold && (flags & 2) === 0) {
+        if ((flags & 8) === 0) continue;
+        const style = fillStyles[qIndex];
+        // Never batch overlapping translucent quads together (preserve alpha layering)
+        if ((flags & 4) !== 0) {
+          flushBatch();
+          ctx.fillStyle = style;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.lineTo(x3, y3);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          if (style !== batchStyle) {
+            flushBatch();
+            batchStyle = style;
+            ctx.beginPath();
+          }
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.lineTo(x3, y3);
+          ctx.closePath();
+        }
         continue;
       }
 
-      // Full crisp pixel-art 1.12.2 textured quad with exact UV rotation & flip support
+      flushBatch();
+
+      const q = quads[qIndex];
       const [u0, v0, u1, v1, u2, v2, u3, v3] = q.uvLocal;
       const du1 = u3 - u0;
       const dv1 = v3 - v0;
@@ -612,7 +680,7 @@ export class Software2DRendererBackend implements RendererBackend {
         const diagDx = x2 - x0;
         const diagDy = y2 - y0;
         const diagLen = Math.hypot(diagDx, diagDy) || 1;
-        const pad = q.layer === 'translucent' ? 0 : 0.65;
+        const pad = (flags & 4) !== 0 ? 0 : 0.65;
         const nx = (-diagDy / diagLen) * pad;
         const ny = (diagDx / diagLen) * pad;
 
@@ -630,7 +698,7 @@ export class Software2DRendererBackend implements RendererBackend {
         ctx.save();
         ctx.setTransform(a, b, c, d, e, f);
         ctx.imageSmoothingEnabled = false;
-        if (q.layer === 'translucent') {
+        if ((flags & 4) !== 0) {
           ctx.drawImage(src, sx, sy, sw, sh, 0, 0, 1, 1);
         } else {
           ctx.drawImage(src, sx, sy, sw, sh, -0.012, -0.012, 1.024, 1.024);
@@ -638,10 +706,11 @@ export class Software2DRendererBackend implements RendererBackend {
         ctx.restore();
       }
     }
+    flushBatch();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-    // 6. Wireframe overlays (containers, material/custom highlights, selected block, hover)
+    // 6. Wireframe overlays
     if (overlays.highlightContainers && overlays.containerPositions.length > 0) {
       this.drawBoxWireframes(ctx, overlays.containerPositions, '#d4a259', Math.max(1.5, this.dpr * 1.4), 0.032, m, halfW, halfH, isOrtho);
     }
@@ -680,5 +749,6 @@ export class Software2DRendererBackend implements RendererBackend {
     this.tileCache.clear();
     this.avgColorCache.clear();
     this.quads = [];
+    this.qFillStyles = [];
   }
 }
