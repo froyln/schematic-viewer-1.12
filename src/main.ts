@@ -102,13 +102,17 @@ const sliderMinZ = document.getElementById('slider-min-z') as HTMLInputElement;
 const sliderMaxZ = document.getElementById('slider-max-z') as HTMLInputElement;
 const hideBlocksInput = document.getElementById('hide-blocks-input') as HTMLInputElement;
 
+function showNotice(msg: string): void {
+  fallbackTextEl.textContent = msg;
+  fallbackBannerEl.classList.remove('hidden');
+}
+
 function updateBackendUI(mode: BackendMode, fallbackReason?: string): void {
   btnModeWebgl.classList.toggle('active', mode === 'webgl');
   btnMode2d.classList.toggle('active', mode === 'software2d');
 
   if (fallbackReason) {
-    fallbackTextEl.textContent = fallbackReason;
-    fallbackBannerEl.classList.remove('hidden');
+    showNotice(fallbackReason);
   } else {
     fallbackBannerEl.classList.add('hidden');
   }
@@ -464,8 +468,12 @@ function wireUI(): void {
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files?.[0];
     if (!f) return;
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name));
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name));
+    } catch (err) {
+      showNotice(`Could not open ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   });
 
   const demoSelect = document.getElementById('demo-select') as HTMLSelectElement;
@@ -502,7 +510,7 @@ function wireUI(): void {
       const bytes = new Uint8Array(await f.arrayBuffer());
       applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name));
     } catch (err) {
-      alert(`Could not read ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
+      showNotice(`Could not read ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
@@ -637,6 +645,38 @@ function wireUI(): void {
   document.getElementById('layer-prev')!.addEventListener('click', () => setSingleLayer(Number(sliderSingleY.value) - 1));
   document.getElementById('layer-next')!.addEventListener('click', () => setSingleLayer(Number(sliderSingleY.value) + 1));
 
+  // Builder keyboard shortcuts (inactive while typing in inputs)
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '[' || e.key === ']') {
+      if (!singleLayerMode) {
+        singleLayerMode = true;
+        singleBtn.classList.add('active');
+        rangeBtn.classList.remove('active');
+        singleWrap.classList.remove('hidden');
+        rangeWrap.classList.add('hidden');
+      }
+      setSingleLayer(Number(sliderSingleY.value) + (e.key === ']' ? 1 : -1));
+    } else if (e.key === '1') {
+      engine?.setPreset('iso-ne');
+    } else if (e.key === '2') {
+      engine?.setPreset('iso-sw');
+    } else if (e.key === '3') {
+      engine?.setPreset('front');
+    } else if (e.key === '4') {
+      engine?.setPreset('top');
+    } else if (e.key === 'r' || e.key === 'R') {
+      engine?.setPreset('iso-ne');
+    } else if (e.key === 'o' || e.key === 'O') {
+      btnOrtho.click();
+    } else if (e.key === 'g' || e.key === 'G') {
+      btnGrid.click();
+    } else if (e.key === 'c' || e.key === 'C') {
+      btnContainers.click();
+    }
+  });
+
   const syncRanges = () => {
     if (!engine) return;
     const minY = Math.min(Number(sliderMinY.value), Number(sliderMaxY.value));
@@ -712,7 +752,9 @@ async function init(): Promise<void> {
         }
         const invCue = info.inventory
           ? `<span class="inv-cue">${escapeHtml(info.inventory.title)} (SS ${info.inventory.comparatorSignal}, click to open)</span>`
-          : '';
+          : info.signText
+            ? `<span class="inv-cue">"${escapeHtml(info.signText)}"</span>`
+            : '';
         hoverReadoutEl.innerHTML = `<span class="coord-val">${info.x}, ${info.y}, ${info.z}</span>${escapeHtml(
           stateKey(info.state)
         )}${invCue}`;
