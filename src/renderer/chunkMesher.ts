@@ -13,7 +13,10 @@ export interface LayerBuffers {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Directional-shaded * AO vertex colors (for unlit / Software 2D parity) */
   colors: Float32Array;
+  /** Pure tint * AO vertex colors (without directional scalar, for real-time lit WebGL with shadows) */
+  aoColors: Float32Array;
   indices: Uint32Array;
   quadCount: number;
 }
@@ -47,12 +50,15 @@ export interface BuiltSceneGeometry {
   opaque: LayerBuffers;
   cutout: LayerBuffers;
   translucent: LayerBuffers;
+  emissive: LayerBuffers;
+  ghost: LayerBuffers;
   /** 3 floats (cx, cy, cz) per translucent quad for dynamic WebGL back-to-front sorting */
   translucentCentroids: Float32Array;
   softwareQuads: SoftwareQuad[];
   totalQuads: number;
   visibleBlocks: number;
   buildMs: number;
+  bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
 }
 
 class DynamicLayerBuilder {
@@ -60,6 +66,7 @@ class DynamicLayerBuilder {
   private norm: number[] = [];
   private uv: number[] = [];
   private col: number[] = [];
+  private aoCol: number[] = [];
   private idx: number[] = [];
   quadCount = 0;
 
@@ -68,7 +75,8 @@ class DynamicLayerBuilder {
     wx: number,
     wy: number,
     wz: number,
-    aoShades: [number, number, number, number]
+    aoShades: [number, number, number, number],
+    emissiveBoost = 1.0
   ): void {
     const baseVertex = this.pos.length / 3;
     const [nx, ny, nz] = quad.normal;
@@ -80,8 +88,11 @@ class DynamicLayerBuilder {
       this.pos.push(wx + v[0], wy + v[1], wz + v[2]);
       this.norm.push(nx, ny, nz);
       this.uv.push(quad.uvs[i][0], quad.uvs[i][1]);
-      const shade = dirShade * aoShades[i];
-      this.col.push(tr * shade, tg * shade, tb * shade);
+      const ao = aoShades[i];
+      const shade = dirShade * ao * emissiveBoost;
+      this.col.push(Math.min(1.35, tr * shade), Math.min(1.35, tg * shade), Math.min(1.35, tb * shade));
+      const litAo = ao * emissiveBoost;
+      this.aoCol.push(Math.min(1.35, tr * litAo), Math.min(1.35, tg * litAo), Math.min(1.35, tb * litAo));
     }
 
     // Flip quad diagonal to prevent AO interpolation anisotropy artifacts
@@ -99,6 +110,7 @@ class DynamicLayerBuilder {
       normals: new Float32Array(this.norm),
       uvs: new Float32Array(this.uv),
       colors: new Float32Array(this.col),
+      aoColors: new Float32Array(this.aoCol),
       indices: new Uint32Array(this.idx),
       quadCount: this.quadCount,
     };
@@ -108,8 +120,8 @@ class DynamicLayerBuilder {
 function directionalShade(nx: number, ny: number, nz: number): number {
   if (ny > 0.5) return 1.0;
   if (ny < -0.5) return 0.52;
-  if (Math.abs(nz) > Math.abs(nx)) return 0.82;
-  return 0.68;
+  if (Math.abs(nz) > Math.abs(nx)) return 0.84;
+  return 0.70;
 }
 
 const DIR_OFFSETS: Record<FaceDir, [number, number, number]> = {
@@ -121,22 +133,46 @@ const DIR_OFFSETS: Record<FaceDir, [number, number, number]> = {
   east: [1, 0, 0],
 };
 
-function rgbToHex(r: number, g: number, b: number): string {
-  const ri = Math.max(0, Math.min(255, Math.round(r * 255)));
-  const gi = Math.max(0, Math.min(255, Math.round(g * 255)));
-  const bi = Math.max(0, Math.min(255, Math.round(b * 255)));
-  if (ri >= 253 && gi >= 253 && bi >= 253) return '';
-  return `#${((ri << 16) | (gi << 8) | bi).toString(16).padStart(6, '0')}`;
+const EMISSIVE_BLOCKS = new Set([
+  'lit_redstone_lamp',
+  'glowstone',
+  'sea_lantern',
+  'lava',
+  'flowing_lava',
+  'redstone_torch',
+  'torch',
+  'fire',
+  'end_rod',
+  'magma',
+  'beacon',
+  'lit_furnace',
+  'portal',
+  'lit_pumpkin',
+  'powered_repeater',
+  'powered_comparator',
+]);
+
+function isEmissiveState(st: BlockState): boolean {
+  const s = shortName(st.name);
+  if (EMISSIVE_BLOCKS.has(s)) return true;
+  if (s === 'redstone_wire' && Number(st.properties.power ?? 0) > 0) return true;
+  return false;
 }
+
+const AO_CURVE = [1.0, 0.76, 0.56, 0.38];
 
 export interface MeshBuildOptions {
   slice: SliceBounds;
   hiddenBlocks?: Set<string>;
   includeSoftwareQuads?: boolean;
+  /** Render Y = slice.minY - 1 as a translucent ghost guide layer (ideal for Single-layer building!) */
+  ghostBelow?: boolean;
+  /** Voxel Ambient Occlusion strength (0 = off, 1 = rich Minecraft smooth lighting) */
+  aoStrength?: number;
 }
 
 /**
- * Builds fast culled + AO-shaded merged scene geometry (opaque, cutout, translucent)
+ * Builds fast culled + AO-shaded merged scene geometry (opaque, cutout, translucent, emissive, ghost)
  * plus optional software-2D quads from a 1.12.2 Schematic!
  */
 export function buildSchematicGeometry(
@@ -147,7 +183,7 @@ export function buildSchematicGeometry(
 ): BuiltSceneGeometry {
   const t0 = performance.now();
   const { width, height, length, blocks, palette, regionIndex, regions } = schem;
-  const { slice, hiddenBlocks, includeSoftwareQuads = false } = options;
+  const { slice, hiddenBlocks, includeSoftwareQuads = false, ghostBelow = false, aoStrength = 1.0 } = options;
 
   const minX = Math.max(0, slice.minX);
   const maxX = Math.min(width - 1, slice.maxX);
@@ -156,11 +192,14 @@ export function buildSchematicGeometry(
   const minZ = Math.max(0, slice.minZ);
   const maxZ = Math.min(length - 1, slice.maxZ);
 
-  // Precompute palette opacity, hidden flags, and baked block models ONCE per palette entry (8x faster meshing!)
+  // Precompute palette opacity, hidden flags, emissive flags, and baked block models ONCE per palette entry
   const palLen = palette.length;
   const palOpaque = new Uint8Array(palLen);
+  const palSolidAO = new Uint8Array(palLen);
   const palHidden = new Uint8Array(palLen);
+  const palEmissive = new Uint8Array(palLen);
   const palFluidKind = new Uint8Array(palLen); // 1=water, 2=lava
+  const palFluidLevel = new Uint8Array(palLen);
   const palGlassKey = new Array<string>(palLen);
   const palModels = new Array<ReturnType<ModelResolver112['resolve']>>(palLen);
 
@@ -173,10 +212,31 @@ export function buildSchematicGeometry(
     }
     if (isFullOpaqueCube112(st)) {
       palOpaque[i] = 1;
+      palSolidAO[i] = 1;
+    } else if (
+      s === 'chest' ||
+      s === 'trapped_chest' ||
+      s === 'ender_chest' ||
+      s.endsWith('_shulker_box') ||
+      s === 'hopper' ||
+      s.endsWith('_stairs') ||
+      s.endsWith('_slab') ||
+      s === 'slime' ||
+      s === 'ice'
+    ) {
+      // Substantial non-full blocks still cast soft ambient occlusion onto adjacent surfaces!
+      palSolidAO[i] = 1;
     }
-    if (s === 'water' || s === 'flowing_water') palFluidKind[i] = 1;
-    else if (s === 'lava' || s === 'flowing_lava') palFluidKind[i] = 2;
-    else if (s === 'glass' || s === 'stained_glass' || s === 'ice' || s === 'slime') {
+    if (isEmissiveState(st)) {
+      palEmissive[i] = 1;
+    }
+    if (s === 'water' || s === 'flowing_water') {
+      palFluidKind[i] = 1;
+      palFluidLevel[i] = Number(st.properties.level ?? 0) & 15;
+    } else if (s === 'lava' || s === 'flowing_lava') {
+      palFluidKind[i] = 2;
+      palFluidLevel[i] = Number(st.properties.level ?? 0) & 15;
+    } else if (s === 'glass' || s === 'stained_glass' || s === 'ice' || s === 'slime') {
       palGlassKey[i] = `${s}:${st.properties.color ?? ''}`;
     }
     palModels[i] = resolver.resolve(st);
@@ -191,9 +251,14 @@ export function buildSchematicGeometry(
     return pIdx;
   };
 
-  const isOccluder = (x: number, y: number, z: number): boolean => {
+  const isAoOccluder = (x: number, y: number, z: number): boolean => {
     const pIdx = getVisiblePalIdx(x, y, z);
-    return pIdx !== 0 && palOpaque[pIdx] === 1;
+    return pIdx !== 0 && palSolidAO[pIdx] === 1;
+  };
+
+  const aoVal = (occ: number): number => {
+    const base = AO_CURVE[Math.min(3, Math.max(0, occ))];
+    return 1.0 - (1.0 - base) * aoStrength;
   };
 
   const computeVertexAO = (
@@ -205,7 +270,7 @@ export function buildSchematicGeometry(
     vy: number,
     vz: number
   ): number => {
-    // Only compute AO on full-block cardinal faces
+    if (aoStrength <= 0.001) return 1.0;
     const [dx, dy, dz] = DIR_OFFSETS[dir];
     const fx = bx + dx;
     const fy = by + dy;
@@ -217,25 +282,50 @@ export function buildSchematicGeometry(
     if (dir === 'up' || dir === 'down') {
       const ox = vx < 0.5 ? -1 : 1;
       const oz = vz < 0.5 ? -1 : 1;
-      s1 = isOccluder(fx + ox, fy, fz) ? 1 : 0;
-      s2 = isOccluder(fx, fy, fz + oz) ? 1 : 0;
-      c = isOccluder(fx + ox, fy, fz + oz) ? 1 : 0;
+      s1 = isAoOccluder(fx + ox, fy, fz) ? 1 : 0;
+      s2 = isAoOccluder(fx, fy, fz + oz) ? 1 : 0;
+      c = isAoOccluder(fx + ox, fy, fz + oz) ? 1 : 0;
     } else if (dir === 'north' || dir === 'south') {
       const ox = vx < 0.5 ? -1 : 1;
       const oy = vy < 0.5 ? -1 : 1;
-      s1 = isOccluder(fx + ox, fy, fz) ? 1 : 0;
-      s2 = isOccluder(fx, fy + oy, fz) ? 1 : 0;
-      c = isOccluder(fx + ox, fy + oy, fz) ? 1 : 0;
+      s1 = isAoOccluder(fx + ox, fy, fz) ? 1 : 0;
+      s2 = isAoOccluder(fx, fy + oy, fz) ? 1 : 0;
+      c = isAoOccluder(fx + ox, fy + oy, fz) ? 1 : 0;
     } else {
       const oy = vy < 0.5 ? -1 : 1;
       const oz = vz < 0.5 ? -1 : 1;
-      s1 = isOccluder(fx, fy + oy, fz) ? 1 : 0;
-      s2 = isOccluder(fx, fy, fz + oz) ? 1 : 0;
-      c = isOccluder(fx, fy + oy, fz + oz) ? 1 : 0;
+      s1 = isAoOccluder(fx, fy + oy, fz) ? 1 : 0;
+      s2 = isAoOccluder(fx, fy, fz + oz) ? 1 : 0;
+      c = isAoOccluder(fx, fy + oy, fz + oz) ? 1 : 0;
     }
 
     const occ = s1 && s2 ? 3 : s1 + s2 + c;
-    return 1.0 - occ * 0.17;
+    return aoVal(occ);
+  };
+
+  /** Soft contact AO for non-full-block faces (chests, hoppers, stairs, shulker boxes resting on floor/walls). */
+  const computeContactAO = (
+    bx: number,
+    by: number,
+    bz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    vx: number,
+    vy: number,
+    vz: number
+  ): number => {
+    if (aoStrength <= 0.001) return 1.0;
+    let occ = 0;
+    // Grounding shadow along bottom edges of non-full blocks sitting on a solid block
+    if (vy <= 0.12 && ny > -0.5 && isAoOccluder(bx, by - 1, bz)) {
+      occ += 1;
+    }
+    if (vx <= 0.12 && nx > -0.5 && isAoOccluder(bx - 1, by, bz)) occ += 1;
+    if (vx >= 0.88 && nx < 0.5 && isAoOccluder(bx + 1, by, bz)) occ += 1;
+    if (vz <= 0.12 && nz > -0.5 && isAoOccluder(bx, by, bz - 1)) occ += 1;
+    if (vz >= 0.88 && nz < 0.5 && isAoOccluder(bx, by, bz + 1)) occ += 1;
+    return occ > 0 ? aoVal(Math.min(2, occ)) : 1.0;
   };
 
   const builders: Record<RenderLayer, DynamicLayerBuilder> = {
@@ -243,18 +333,27 @@ export function buildSchematicGeometry(
     cutout: new DynamicLayerBuilder(),
     translucent: new DynamicLayerBuilder(),
   };
+  const emissiveBuilder = new DynamicLayerBuilder();
+  const ghostBuilder = new DynamicLayerBuilder();
   const translucentCentroidsList: number[] = [];
   const softwareQuads: SoftwareQuad[] = [];
   let visibleBlocks = 0;
+
+  let bMinX = width, bMaxX = 0, bMinY = height, bMaxY = 0, bMinZ = length, bMaxZ = 0;
 
   const emitQuad = (
     quad: BakedQuad,
     wx: number,
     wy: number,
     wz: number,
-    aoShades: [number, number, number, number]
+    aoShades: [number, number, number, number],
+    isEmissive = false
   ) => {
-    builders[quad.layer].pushQuad(quad, wx, wy, wz, aoShades);
+    if (isEmissive && quad.layer !== 'translucent') {
+      emissiveBuilder.pushQuad(quad, wx, wy, wz, [1, 1, 1, 1], 1.12);
+    } else {
+      builders[quad.layer].pushQuad(quad, wx, wy, wz, aoShades, isEmissive ? 1.08 : 1.0);
+    }
     if (quad.layer === 'translucent') {
       const v0 = quad.verts[0];
       const v1 = quad.verts[1];
@@ -275,8 +374,8 @@ export function buildSchematicGeometry(
       const x1 = wx + v1[0], y1 = wy + v1[1], z1 = wz + v1[2];
       const x2 = wx + v2[0], y2 = wy + v2[1], z2 = wz + v2[2];
       const x3 = wx + v3[0], y3 = wy + v3[1], z3 = wz + v3[2];
-      const dirShade = quad.shade ? directionalShade(quad.normal[0], quad.normal[1], quad.normal[2]) : 1.0;
-      const avgAo = (aoShades[0] + aoShades[1] + aoShades[2] + aoShades[3]) * 0.25;
+      const dirShade = !isEmissive && quad.shade ? directionalShade(quad.normal[0], quad.normal[1], quad.normal[2]) : 1.0;
+      const avgAo = isEmissive ? 1.0 : (aoShades[0] + aoShades[1] + aoShades[2] + aoShades[3]) * 0.25;
       const shade = dirShade * avgAo;
       softwareQuads.push({
         v: [x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3],
@@ -297,6 +396,226 @@ export function buildSchematicGeometry(
     }
   };
 
+  /**
+   * Authentic Minecraft 1.12.2 BlockFluidRenderer 4-corner fluid height averaging + smooth sloped meshing.
+   * Eliminates stair-step gaps between water levels and double-blue tint artifacts!
+   */
+  const computeFluidCornerHeight = (cx: number, by: number, cz: number, fluidKind: number): number => {
+    let total = 0;
+    let count = 0;
+    for (let dx = -1; dx <= 0; dx++) {
+      for (let dz = -1; dz <= 0; dz++) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        const abovePal = getVisiblePalIdx(nx, by + 1, nz);
+        if (abovePal !== 0 && palFluidKind[abovePal] === fluidKind) {
+          return 1.0;
+        }
+        const nbPal = getVisiblePalIdx(nx, by, nz);
+        if (nbPal !== 0 && palFluidKind[nbPal] === fluidKind) {
+          const lvl = palFluidLevel[nbPal];
+          if (lvl >= 8) {
+            return 1.0;
+          }
+          if (lvl === 0) {
+            total += (8 / 9) * 10;
+            count += 10;
+          } else {
+            total += Math.max(0.11, (8 - lvl) / 9);
+            count += 1;
+          }
+        } else if (nbPal === 0 || palOpaque[nbPal] === 0) {
+          // Air / non-solid block pulls fluid edge down smoothly (ignore solid walls & glass walls)
+          if (nbPal === 0) {
+            count += 1;
+          }
+        }
+      }
+    }
+    return count > 0 ? Math.max(0.125, Math.min(1.0, total / count)) : 8 / 9;
+  };
+
+  const emitFluidBlock = (x: number, y: number, z: number, fluidKind: number, isEmissive: boolean): void => {
+    const isWater = fluidKind === 1;
+    const layer: RenderLayer = isWater ? 'translucent' : 'opaque';
+    const abovePal = getVisiblePalIdx(x, y + 1, z);
+    const sameAbove = abovePal !== 0 && palFluidKind[abovePal] === fluidKind;
+
+    let h00: number, h10: number, h11: number, h01: number;
+    if (sameAbove) {
+      h00 = h10 = h11 = h01 = 1.0;
+    } else {
+      h00 = computeFluidCornerHeight(x, y, z, fluidKind); // NW (0, 0)
+      h10 = computeFluidCornerHeight(x + 1, y, z, fluidKind); // NE (1, 0)
+      h11 = computeFluidCornerHeight(x + 1, y, z + 1, fluidKind); // SE (1, 1)
+      h01 = computeFluidCornerHeight(x, y, z + 1, fluidKind); // SW (0, 1)
+    }
+
+    const isSloped = Math.abs(h00 - h10) > 0.01 || Math.abs(h00 - h01) > 0.01 || Math.abs(h00 - h11) > 0.01;
+    const topKey = isWater
+      ? isSloped
+        ? 'blocks/water_flow'
+        : 'blocks/water_still'
+      : isSloped
+        ? 'blocks/lava_flow'
+        : 'blocks/lava_still';
+    const sideKey = isWater ? 'blocks/water_flow' : 'blocks/lava_flow';
+
+    const makeFluidUV = (texKey: string, vScale = 1.0) => {
+      const entry = atlas.textures[texKey] ?? atlas.textures.missing;
+      const tileW = Math.min(16, entry.w);
+      const tileH = Math.min(16, entry.h);
+      const u0 = entry.x / atlas.width;
+      const v0 = entry.y / atlas.height;
+      const u1 = (entry.x + tileW) / atlas.width;
+      const v1 = (entry.y + tileH * vScale) / atlas.height;
+      return {
+        entry,
+        tileW,
+        tileH: Math.max(1, Math.round(tileH * vScale)),
+        uvs: [
+          [u0, v0],
+          [u0, v1],
+          [u1, v1],
+          [u1, v0],
+        ] as BakedQuad['uvs'],
+      };
+    };
+
+    const topUv = makeFluidUV(topKey, 1.0);
+    // 1. Top sloped surface (culled only if same fluid is above)
+    if (!sameAbove) {
+      // Compute smooth surface normal from slope
+      const sx = ((h00 + h01) - (h10 + h11)) * 0.5;
+      const sz = ((h00 + h10) - (h01 + h11)) * 0.5;
+      const nLen = Math.hypot(sx, 1, sz) || 1;
+      const topQuad: BakedQuad = {
+        verts: [
+          [0, h00, 0],
+          [0, h01, 1],
+          [1, h11, 1],
+          [1, h10, 0],
+        ],
+        uvs: topUv.uvs,
+        atlasRect: [topUv.entry.x, topUv.entry.y, topUv.tileW, topUv.tileH],
+        uvLocal: [0, 0, 0, 1, 1, 1, 1, 0],
+        normal: [sx / nLen, 1 / nLen, sz / nLen],
+        cullface: null,
+        tint: [1, 1, 1],
+        shade: isWater,
+        layer,
+        texKey: topKey,
+      };
+      emitQuad(topQuad, x, y, z, [1, 1, 1, 1], isEmissive);
+    }
+
+    // 2. Bottom face (culled against opaque or same fluid below)
+    const belowPal = getVisiblePalIdx(x, y - 1, z);
+    if (belowPal === 0 || (palOpaque[belowPal] === 0 && palFluidKind[belowPal] !== fluidKind)) {
+      const botQuad: BakedQuad = {
+        verts: [
+          [0, 0.002, 1],
+          [0, 0.002, 0],
+          [1, 0.002, 0],
+          [1, 0.002, 1],
+        ],
+        uvs: topUv.uvs,
+        atlasRect: [topUv.entry.x, topUv.entry.y, topUv.tileW, topUv.tileH],
+        uvLocal: [0, 0, 0, 1, 1, 1, 1, 0],
+        normal: [0, -1, 0],
+        cullface: 'down',
+        tint: [1, 1, 1],
+        shade: isWater,
+        layer,
+        texKey: topKey,
+      };
+      emitQuad(botQuad, x, y, z, [1, 1, 1, 1], isEmissive);
+    }
+
+    // 3. Four sloped side faces (tiny 0.002 inset prevents z-fighting with adjacent stained glass walls!)
+    const inset = 0.002;
+    const sides: Array<{
+      dir: FaceDir;
+      dx: number;
+      dz: number;
+      normal: [number, number, number];
+      verts: BakedQuad['verts'];
+      hAvg: number;
+    }> = [
+      {
+        dir: 'north',
+        dx: 0,
+        dz: -1,
+        normal: [0, 0, -1],
+        verts: [
+          [1, h10, inset],
+          [1, 0, inset],
+          [0, 0, inset],
+          [0, h00, inset],
+        ],
+        hAvg: (h10 + h00) * 0.5,
+      },
+      {
+        dir: 'south',
+        dx: 0,
+        dz: 1,
+        normal: [0, 0, 1],
+        verts: [
+          [0, h01, 1 - inset],
+          [0, 0, 1 - inset],
+          [1, 0, 1 - inset],
+          [1, h11, 1 - inset],
+        ],
+        hAvg: (h01 + h11) * 0.5,
+      },
+      {
+        dir: 'east',
+        dx: 1,
+        dz: 0,
+        normal: [1, 0, 0],
+        verts: [
+          [1 - inset, h11, 1],
+          [1 - inset, 0, 1],
+          [1 - inset, 0, 0],
+          [1 - inset, h10, 0],
+        ],
+        hAvg: (h11 + h10) * 0.5,
+      },
+      {
+        dir: 'west',
+        dx: -1,
+        dz: 0,
+        normal: [-1, 0, 0],
+        verts: [
+          [inset, h00, 0],
+          [inset, 0, 0],
+          [inset, 0, 1],
+          [inset, h01, 1],
+        ],
+        hAvg: (h00 + h01) * 0.5,
+      },
+    ];
+
+    for (const sd of sides) {
+      const nbPal = getVisiblePalIdx(x + sd.dx, y, z + sd.dz);
+      if (nbPal !== 0 && (palOpaque[nbPal] === 1 || palFluidKind[nbPal] === fluidKind)) continue;
+      const sideUv = makeFluidUV(sideKey, Math.max(0.15, Math.min(1.0, sd.hAvg)));
+      const sideQuad: BakedQuad = {
+        verts: sd.verts,
+        uvs: sideUv.uvs,
+        atlasRect: [sideUv.entry.x, sideUv.entry.y, sideUv.tileW, sideUv.tileH],
+        uvLocal: [0, 0, 0, 1, 1, 1, 1, 0],
+        normal: sd.normal,
+        cullface: sd.dir,
+        tint: [1, 1, 1],
+        shade: isWater,
+        layer,
+        texKey: sideKey,
+      };
+      emitQuad(sideQuad, x, y, z, [1, 1, 1, 1], isEmissive);
+    }
+  };
+
   for (let y = minY; y <= maxY; y++) {
     for (let z = minZ; z <= maxZ; z++) {
       for (let x = minX; x <= maxX; x++) {
@@ -305,11 +624,23 @@ export function buildSchematicGeometry(
         if (pIdx === 0 || palHidden[pIdx]) continue;
         if (regionIndex && !regions[regionIndex[idx]]?.enabled) continue;
         visibleBlocks++;
+        if (x < bMinX) bMinX = x;
+        if (x + 1 > bMaxX) bMaxX = x + 1;
+        if (y < bMinY) bMinY = y;
+        if (y + 1 > bMaxY) bMaxY = y + 1;
+        if (z < bMinZ) bMinZ = z;
+        if (z + 1 > bMaxZ) bMaxZ = z + 1;
+
+        const myFluid = palFluidKind[pIdx];
+        const isEmissive = palEmissive[pIdx] === 1;
+        if (myFluid) {
+          emitFluidBlock(x, y, z, myFluid, isEmissive);
+          continue;
+        }
 
         const baked = palModels[pIdx];
         if (!baked || baked.quads.length === 0) continue;
 
-        const myFluid = palFluidKind[pIdx];
         const myGlass = palGlassKey[pIdx];
 
         for (let qi = 0; qi < baked.quads.length; qi++) {
@@ -327,16 +658,59 @@ export function buildSchematicGeometry(
           }
 
           let aoShades: [number, number, number, number] = [1, 1, 1, 1];
-          if (baked.ao && q.shade && q.cullface) {
-            aoShades = [
-              computeVertexAO(x, y, z, q.cullface, q.verts[0][0], q.verts[0][1], q.verts[0][2]),
-              computeVertexAO(x, y, z, q.cullface, q.verts[1][0], q.verts[1][1], q.verts[1][2]),
-              computeVertexAO(x, y, z, q.cullface, q.verts[2][0], q.verts[2][1], q.verts[2][2]),
-              computeVertexAO(x, y, z, q.cullface, q.verts[3][0], q.verts[3][1], q.verts[3][2]),
-            ];
+          if (!isEmissive && baked.ao && q.shade) {
+            if (q.cullface) {
+              aoShades = [
+                computeVertexAO(x, y, z, q.cullface, q.verts[0][0], q.verts[0][1], q.verts[0][2]),
+                computeVertexAO(x, y, z, q.cullface, q.verts[1][0], q.verts[1][1], q.verts[1][2]),
+                computeVertexAO(x, y, z, q.cullface, q.verts[2][0], q.verts[2][1], q.verts[2][2]),
+                computeVertexAO(x, y, z, q.cullface, q.verts[3][0], q.verts[3][1], q.verts[3][2]),
+              ];
+            } else {
+              const [nx, ny, nz] = q.normal;
+              aoShades = [
+                computeContactAO(x, y, z, nx, ny, nz, q.verts[0][0], q.verts[0][1], q.verts[0][2]),
+                computeContactAO(x, y, z, nx, ny, nz, q.verts[1][0], q.verts[1][1], q.verts[1][2]),
+                computeContactAO(x, y, z, nx, ny, nz, q.verts[2][0], q.verts[2][1], q.verts[2][2]),
+                computeContactAO(x, y, z, nx, ny, nz, q.verts[3][0], q.verts[3][1], q.verts[3][2]),
+              ];
+            }
           }
 
-          emitQuad(q, x, y, z, aoShades);
+          emitQuad(q, x, y, z, aoShades, isEmissive);
+        }
+      }
+    }
+  }
+
+  // Optional Ghost Lower Layer (Y = minY - 1) for Litematica-style layer-by-layer building alignment!
+  if (ghostBelow && minY > 0) {
+    const gy = minY - 1;
+    const isGhostOpaque = (x: number, z: number): boolean => {
+      if (x < minX || x > maxX || z < minZ || z > maxZ) return false;
+      const idx = voxelIndex(x, gy, z, width, length);
+      const pIdx = blocks[idx];
+      if (pIdx === 0 || palHidden[pIdx]) return false;
+      if (regionIndex && !regions[regionIndex[idx]]?.enabled) return false;
+      return palOpaque[pIdx] === 1;
+    };
+
+    for (let z = minZ; z <= maxZ; z++) {
+      for (let x = minX; x <= maxX; x++) {
+        const idx = voxelIndex(x, gy, z, width, length);
+        const pIdx = blocks[idx];
+        if (pIdx === 0 || palHidden[pIdx]) continue;
+        if (regionIndex && !regions[regionIndex[idx]]?.enabled) continue;
+        const baked = palModels[pIdx];
+        if (!baked || baked.quads.length === 0) continue;
+
+        for (let qi = 0; qi < baked.quads.length; qi++) {
+          const q = baked.quads[qi];
+          if (q.cullface === 'north' && isGhostOpaque(x, z - 1)) continue;
+          if (q.cullface === 'south' && isGhostOpaque(x, z + 1)) continue;
+          if (q.cullface === 'west' && isGhostOpaque(x - 1, z)) continue;
+          if (q.cullface === 'east' && isGhostOpaque(x + 1, z)) continue;
+          ghostBuilder.pushQuad(q, x, gy, z, [0.9, 0.9, 0.9, 0.9], 1.0);
         }
       }
     }
@@ -352,22 +726,30 @@ export function buildSchematicGeometry(
     }
     const entQuads = buildEntityQuads112(ent.id, atlas, ent.raw);
     for (const q of entQuads) {
-      emitQuad(q, ent.x, ent.y, ent.z, [1, 1, 1, 1]);
+      emitQuad(q, ent.x, ent.y, ent.z, [1, 1, 1, 1], false);
     }
   }
 
   const opaque = builders.opaque.finish();
   const cutout = builders.cutout.finish();
   const translucent = builders.translucent.finish();
+  const emissive = emissiveBuilder.finish();
+  const ghost = ghostBuilder.finish();
 
   return {
     opaque,
     cutout,
     translucent,
+    emissive,
+    ghost,
     translucentCentroids: new Float32Array(translucentCentroidsList),
     softwareQuads,
-    totalQuads: opaque.quadCount + cutout.quadCount + translucent.quadCount,
+    totalQuads: opaque.quadCount + cutout.quadCount + translucent.quadCount + emissive.quadCount,
     visibleBlocks,
     buildMs: Math.round((performance.now() - t0) * 100) / 100,
+    bounds:
+      visibleBlocks > 0
+        ? { minX: bMinX, maxX: bMaxX, minY: bMinY, maxY: bMaxY, minZ: bMinZ, maxZ: bMaxZ }
+        : { minX: 0, maxX: width, minY: 0, maxY: height, minZ: 0, maxZ: length },
   };
 }

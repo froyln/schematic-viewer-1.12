@@ -1,7 +1,5 @@
 import {
   blockKey,
-  buildDemo112LitematicBytes,
-  buildDemo112SchematicBytes,
   computeMaterialList,
   defaultSliceBounds,
   formatNiceName,
@@ -13,10 +11,12 @@ import {
   type LoadedSchematic,
   type SliceBounds,
 } from './core';
-import { loadAssets112, resolveItemIconCoords, type LoadedAssets112 } from './renderer/assets';
+import { loadAssets112, type LoadedAssets112 } from './renderer/assets';
 import type { CameraConfig, CameraPreset } from './renderer/camera';
 import { renderInventoriesSheetToDataUrl } from './renderer/inventoryCanvas';
-import { SchematicViewerEngine, type BackendMode, type HoverInfo } from './renderer/viewerEngine';
+import { createMaterialIconElement } from './renderer/itemIconHelper';
+import { BACKDROP_THEMES, type BackdropPresetId, type StudioSettings } from './renderer/studioPresets';
+import { SchematicViewerEngine, type BackendMode, type CapturePngOptions, type HoverInfo } from './renderer/viewerEngine';
 import { InventoryModalController } from './ui/inventoryModal';
 
 declare global {
@@ -28,9 +28,10 @@ declare global {
 export interface SchemViewerGlobalApi {
   readonly ready: Promise<void>;
   loadBytes(data: Uint8Array | string, fileName?: string): Promise<Record<string, unknown>>;
-  loadDemo(kind?: 'schematic' | 'litematic'): Record<string, unknown>;
   setBackend(mode: BackendMode): BackendMode;
   getBackend(): BackendMode;
+  setStudio(partial: Partial<StudioSettings>): StudioSettings;
+  getStudio(): StudioSettings;
   setPreset(preset: CameraPreset): void;
   setCamera(cfg: Partial<CameraConfig>): void;
   setSlice(partial: Partial<SliceBounds>): void;
@@ -47,18 +48,33 @@ export interface SchemViewerGlobalApi {
   getInventories(): ContainerInventory[];
   getMaterials(): ReturnType<typeof computeMaterialList>;
   inspectBlock(x: number, y: number, z: number): Record<string, unknown> | null;
-  capturePNG(opts?: { width?: number; height?: number; preset?: CameraPreset; transparent?: boolean }): string;
+  capturePNG(opts?: CapturePngOptions): string;
   captureContactSheet(opts?: {
     views?: CameraPreset[];
     cellWidth?: number;
     cellHeight?: number;
     title?: string;
+    hideGridAxes?: boolean;
+    transparent?: boolean;
   }): Promise<string>;
   captureInventoriesPNG(maxContainers?: number): string;
 }
 
-const DEFAULT_HINT =
-  'Drag to orbit, right-drag to pan, scroll to zoom, WASD to fly. Click any container to view inventory.';
+const isTouchDevice = () =>
+  window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 680;
+const defaultHint = () => {
+  if (!currentLoaded) {
+    return window.innerWidth <= 520
+      ? 'Open or drop a schematic file'
+      : 'Drop a .schematic, .litematic, or .schem file anywhere to begin';
+  }
+  return window.innerWidth <= 520
+    ? 'Drag · Pinch zoom · Tap chests'
+    : isTouchDevice()
+      ? 'Drag to orbit · Pinch to zoom · Tap container'
+      : 'Drag to orbit · Right-drag to pan · Scroll to zoom · Drop .schematic or .litematic anywhere';
+};
+
 const INV_PAGE_SIZE = 80;
 
 const params = new URLSearchParams(window.location.search);
@@ -71,23 +87,50 @@ const modal = new InventoryModalController();
 let engine: SchematicViewerEngine | null = null;
 let assetsRef: LoadedAssets112 | null = null;
 let currentLoaded: LoadedSchematic | null = null;
+let activeTabName: 'inventories' | 'layers' | 'materials' | 'inspector' = 'inventories';
 let layerMode: 'range' | 'below' | 'single' = 'range';
 let invFilledOnly = false;
 let invVisibleLimit = INV_PAGE_SIZE;
 let highlightedMaterialKey: string | null = null;
+let highlightedMaterialLabel = '';
+let highlightedMaterialCount = 0;
+let isHoveringBlock = false;
+let hasSteppedY = false;
+let lastStats: { quads: number; visibleBlocks: number; buildMs: number; backend: BackendMode } | null = null;
+let gatheredMaterials = new Set<string>();
+let exportMode: 'single' | 'sheet' | 'inventories' = 'single';
+let toastTimer = 0;
 
 // DOM refs
+const stageWrapEl = document.getElementById('stage-wrap')!;
 const viewportEl = document.getElementById('viewport')!;
-const demoSelectEl = document.getElementById('demo-select') as HTMLSelectElement;
+const emptyStateEl = document.getElementById('empty-state')!;
+const compassWidgetEl = document.getElementById('compass-widget')!;
+const viewportDockEl = document.getElementById('viewport-dock')!;
+const sidebarEl = document.getElementById('sidebar')!;
+const sidebarBackdropEl = document.getElementById('sidebar-backdrop')!;
+const toggleSidebarBtn = document.getElementById('btn-toggle-sidebar')!;
+const btnExportStudio = document.getElementById('btn-export-studio') as HTMLButtonElement;
+const docMetaEl = document.getElementById('doc-meta')!;
+const docMetaRuleEl = document.getElementById('doc-meta-rule')!;
 const schemTitleEl = document.getElementById('schem-title')!;
 const schemDimsEl = document.getElementById('schem-dims')!;
 const renderStatsEl = document.getElementById('render-stats')!;
 const fallbackBannerEl = document.getElementById('fallback-banner')!;
 const fallbackTextEl = document.getElementById('fallback-text')!;
+const toastBarEl = document.getElementById('toast-bar')!;
 const hoverReadoutEl = document.getElementById('hover-readout')!;
 const dropOverlayEl = document.getElementById('drop-overlay')!;
 const compassRingEl = document.getElementById('compass-ring')!;
 const compassLabelEl = document.getElementById('compass-label')!;
+const compassLetters = Array.from(document.querySelectorAll<HTMLElement>('.compass-letter'));
+const slicePillEl = document.getElementById('slice-pill')!;
+const slicePillTextEl = document.getElementById('slice-pill-text')!;
+const slicePillGhostBtn = document.getElementById('slice-pill-ghost')!;
+const matPillEl = document.getElementById('mat-pill')!;
+const matPillTextEl = document.getElementById('mat-pill-text')!;
+const matHighlightBarEl = document.getElementById('mat-highlight-bar')!;
+const matHighlightLabelEl = document.getElementById('mat-highlight-label')!;
 const blockSelDotEl = document.getElementById('block-sel-dot')!;
 const invCountBadgeEl = document.getElementById('inv-count-badge')!;
 const invSummaryEl = document.getElementById('inv-summary')!;
@@ -97,34 +140,107 @@ const btnInvNonEmpty = document.getElementById('btn-inv-nonempty')!;
 const matListEl = document.getElementById('mat-list')!;
 const matSearchEl = document.getElementById('mat-search') as HTMLInputElement;
 const matSummaryEl = document.getElementById('mat-summary')!;
+const matProgressWrapEl = document.getElementById('mat-progress-wrap')!;
+const matProgressLabelEl = document.getElementById('mat-progress-label')!;
+const matProgressFillEl = document.getElementById('mat-progress-fill')!;
 const inspectorContentEl = document.getElementById('inspector-content')!;
 const shortcutsPopoverEl = document.getElementById('shortcuts-popover')!;
 const btnShortcuts = document.getElementById('btn-shortcuts')!;
+const studioPopoverEl = document.getElementById('studio-popover')!;
+const btnStudio = document.getElementById('btn-studio')!;
+
+// Export Studio Modal DOM refs
+const exportModalBackdropEl = document.getElementById('export-modal-backdrop')!;
+const exportResSelectEl = document.getElementById('export-resolution') as HTMLSelectElement;
+const exportResFieldEl = document.getElementById('export-res-field')!;
+const export3dOptionsEl = document.getElementById('export-3d-options')!;
+const exportInvOptionsEl = document.getElementById('export-inv-options')!;
+const rowExportCaptionEl = document.getElementById('row-export-caption')!;
+const chkExportClean = document.getElementById('chk-export-clean') as HTMLInputElement;
+const chkExportTransparent = document.getElementById('chk-export-transparent') as HTMLInputElement;
+const chkExportCaption = document.getElementById('chk-export-caption') as HTMLInputElement;
+const chkExportEmptyInv = document.getElementById('chk-export-empty-inv') as HTMLInputElement;
 
 const btnModeWebgl = document.getElementById('btn-mode-webgl')!;
 const btnMode2d = document.getElementById('btn-mode-2d')!;
+const btnModeWebglSm = document.getElementById('btn-mode-webgl-sm')!;
+const btnMode2dSm = document.getElementById('btn-mode-2d-sm')!;
+const btnSpin = document.getElementById('btn-spin')!;
 const btnOrtho = document.getElementById('btn-ortho')!;
 const btnGrid = document.getElementById('btn-grid')!;
 const btnAxes = document.getElementById('btn-axes')!;
 const btnContainers = document.getElementById('btn-containers')!;
 
+// Studio sliders & toggles
+const chkShadows = document.getElementById('chk-shadows') as HTMLInputElement;
+const chkEmissive = document.getElementById('chk-emissive') as HTMLInputElement;
+const sliderSunAz = document.getElementById('slider-sun-az') as HTMLInputElement;
+const sliderSunEl = document.getElementById('slider-sun-el') as HTMLInputElement;
+const sliderAo = document.getElementById('slider-ao') as HTMLInputElement;
+
+// Layer sliders
 const sliderMinY = document.getElementById('slider-min-y') as HTMLInputElement;
 const sliderMaxY = document.getElementById('slider-max-y') as HTMLInputElement;
 const sliderSingleY = document.getElementById('slider-single-y') as HTMLInputElement;
+const chkGhostBelow = document.getElementById('chk-ghost-below') as HTMLInputElement;
+const ghostLayerRow = document.getElementById('ghost-layer-row')!;
 const sliderMinX = document.getElementById('slider-min-x') as HTMLInputElement;
 const sliderMaxX = document.getElementById('slider-max-x') as HTMLInputElement;
 const sliderMinZ = document.getElementById('slider-min-z') as HTMLInputElement;
 const sliderMaxZ = document.getElementById('slider-max-z') as HTMLInputElement;
+const fillXRange = document.getElementById('fill-x-range')!;
+const fillZRange = document.getElementById('fill-z-range')!;
 const hideBlocksInput = document.getElementById('hide-blocks-input') as HTMLInputElement;
+
+function showToast(msg: string): void {
+  toastBarEl.textContent = msg;
+  toastBarEl.classList.remove('hidden');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastBarEl.classList.add('hidden');
+  }, 2400);
+}
 
 function showNotice(msg: string): void {
   fallbackTextEl.textContent = msg;
   fallbackBannerEl.classList.remove('hidden');
 }
 
+function renderFooterStats(): void {
+  if (!currentLoaded || !lastStats) return;
+  const { quads, visibleBlocks, buildMs, backend } = lastStats;
+  const total = currentLoaded.nonAirBlocks;
+  const blockStr =
+    visibleBlocks < total
+      ? `${visibleBlocks.toLocaleString()} / ${total.toLocaleString()} blocks`
+      : `${total.toLocaleString()} blocks`;
+  const backendLabel = backend === 'webgl' ? 'WebGL' : '2D';
+  if (window.innerWidth <= 520) {
+    renderStatsEl.textContent = `${blockStr} · ${backendLabel}`;
+  } else {
+    renderStatsEl.textContent = `${blockStr} · ${quads.toLocaleString()} quads · ${buildMs} ms · ${backendLabel}`;
+  }
+}
+
+function setSidebarOpen(open: boolean): void {
+  sidebarEl.classList.toggle('hidden', !open);
+  toggleSidebarBtn.setAttribute('aria-pressed', String(open));
+  const isOverlay = window.innerWidth <= 820;
+  sidebarBackdropEl.classList.toggle('hidden', !(open && isOverlay));
+  // Keep mobile overlays mutually exclusive so Studio popover never collides with Inspector drawer
+  if (open && isOverlay) {
+    studioPopoverEl.classList.add('hidden');
+    btnStudio.classList.remove('active');
+    btnStudio.setAttribute('aria-expanded', 'false');
+    shortcutsPopoverEl.classList.add('hidden');
+    btnShortcuts.classList.remove('active');
+    btnShortcuts.setAttribute('aria-expanded', 'false');
+  }
+}
+
 function updateBackendUI(mode: BackendMode, fallbackReason?: string): void {
-  btnModeWebgl.classList.toggle('active', mode === 'webgl');
-  btnMode2d.classList.toggle('active', mode === 'software2d');
+  for (const el of [btnModeWebgl, btnModeWebglSm]) el.classList.toggle('active', mode === 'webgl');
+  for (const el of [btnMode2d, btnMode2dSm]) el.classList.toggle('active', mode === 'software2d');
 
   if (fallbackReason) {
     showNotice(fallbackReason);
@@ -141,15 +257,41 @@ function formatDisplayState(state: { name: string; properties: Record<string, st
 }
 
 function updateCompass(yawRad: number): void {
-  // At yaw=0 camera is South looking North (-Z up, +X right); at yaw=+90deg camera is East looking West (-X up, -Z right) -> rotate(+deg)
   const deg = (yawRad * 180) / Math.PI;
   compassRingEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
-  const norm = (((deg % 360) + 360) % 360);
+  // Counter-rotate each cardinal letter so N/E/S/W stay crisp & upright at all angles!
+  const inv = `rotate(${(-deg).toFixed(1)}deg)`;
+  for (const el of compassLetters) {
+    el.style.transform = inv;
+  }
+  const norm = ((deg % 360) + 360) % 360;
   const dirs = ['S', 'SE', 'E', 'NE', 'N', 'NW', 'W', 'SW'];
   compassLabelEl.textContent = dirs[Math.round(norm / 45) % 8];
 }
 
+function updateActivePresetUI(preset: CameraPreset | null): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === preset);
+  });
+}
+
+function syncStudioUI(settings: StudioSettings): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-backdrop]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.backdrop === settings.backdrop);
+  });
+  stageWrapEl.classList.toggle('alpha-preview', settings.backdrop === 'transparent');
+  chkShadows.checked = settings.shadows;
+  chkEmissive.checked = settings.emissiveGlow;
+  sliderSunAz.value = String(Math.round(settings.sunAzimuth));
+  sliderSunEl.value = String(Math.round(settings.sunElevation));
+  sliderAo.value = String(Math.round(settings.aoStrength * 100));
+  document.getElementById('val-sun-az')!.textContent = `${Math.round(settings.sunAzimuth)}°`;
+  document.getElementById('val-sun-el')!.textContent = `${Math.round(settings.sunElevation)}°`;
+  document.getElementById('val-ao')!.textContent = `${Math.round(settings.aoStrength * 100)}%`;
+}
+
 function activateTab(tabName: 'inventories' | 'layers' | 'materials' | 'inspector'): void {
+  activeTabName = tabName;
   document.querySelectorAll('.tab-btn').forEach((t) => t.classList.toggle('active', (t as HTMLElement).dataset.tab === tabName));
   document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
 }
@@ -174,36 +316,140 @@ function makeSummary(loaded: LoadedSchematic): Record<string, unknown> {
   };
 }
 
+function updateDualRangeFill(minEl: HTMLInputElement, maxEl: HTMLInputElement, fillEl: HTMLElement): void {
+  const maxBound = Math.max(1, Number(minEl.max) || 1);
+  const lo = Math.min(Number(minEl.value), Number(maxEl.value));
+  const hi = Math.max(Number(minEl.value), Number(maxEl.value));
+  const leftPct = (lo / maxBound) * 100;
+  const rightPct = 100 - (hi / maxBound) * 100;
+  fillEl.style.left = `${leftPct}%`;
+  fillEl.style.right = `${rightPct}%`;
+}
+
+function updateSlicePill(): void {
+  if (!currentLoaded || !engine) {
+    slicePillEl.classList.add('hidden');
+    return;
+  }
+  const s = currentLoaded.schematic;
+  const sl = engine.getSlice();
+  const isSliced =
+    sl.minY > 0 ||
+    sl.maxY < s.height - 1 ||
+    sl.minX > 0 ||
+    sl.maxX < s.width - 1 ||
+    sl.minZ > 0 ||
+    sl.maxZ < s.length - 1;
+
+  if (!isSliced) {
+    slicePillEl.classList.add('hidden');
+    return;
+  }
+
+  slicePillEl.classList.remove('hidden');
+  if (layerMode === 'single') {
+    slicePillTextEl.textContent = `Layer Y = ${sl.minY} / ${s.height - 1}`;
+  } else if (layerMode === 'below') {
+    slicePillTextEl.textContent = `Layers Y = 0–${sl.maxY} / ${s.height - 1}`;
+  } else {
+    slicePillTextEl.textContent = `Slice Y ${sl.minY}–${sl.maxY}`;
+  }
+  const canGhost = layerMode === 'single' && sl.minY > 0;
+  slicePillGhostBtn.classList.toggle('hidden', !canGhost);
+  slicePillGhostBtn.classList.toggle('active', engine.getGhostBelow());
+}
+
+function getNonEmptyYBounds(loaded: LoadedSchematic): { minY: number; maxY: number } {
+  const s = loaded.schematic;
+  let minY = s.height - 1;
+  let maxY = 0;
+  let found = false;
+  for (let y = 0; y < s.height; y++) {
+    let rowHasBlock = false;
+    outer: for (let z = 0; z < s.length; z++) {
+      for (let x = 0; x < s.width; x++) {
+        if (s.blocks[voxelIndex(x, y, z, s.width, s.length)] !== 0) {
+          rowHasBlock = true;
+          break outer;
+        }
+      }
+    }
+    if (rowHasBlock) {
+      if (!found) {
+        minY = y;
+        found = true;
+      }
+      maxY = y;
+    }
+  }
+  return found ? { minY, maxY } : { minY: 0, maxY: Math.max(0, s.height - 1) };
+}
+
+function updateMaterialHighlightPills(): void {
+  const active = Boolean(highlightedMaterialKey && highlightedMaterialCount > 0);
+  matHighlightBarEl.classList.toggle('hidden', !active);
+  matPillEl.classList.toggle('hidden', !active);
+  if (active) {
+    const label = `${highlightedMaterialLabel} (${highlightedMaterialCount})`;
+    matHighlightLabelEl.textContent = label;
+    matPillTextEl.textContent = `Highlight: ${label}`;
+  }
+}
+
 function syncSlidersToSlice(slice: SliceBounds): void {
   sliderMinY.value = String(slice.minY);
   sliderMaxY.value = String(slice.maxY);
-  sliderSingleY.value = String(slice.maxY);
+  if (layerMode !== 'range') {
+    sliderSingleY.value = String(layerMode === 'single' ? slice.minY : slice.maxY);
+  }
   sliderMinX.value = String(slice.minX);
   sliderMaxX.value = String(slice.maxX);
   sliderMinZ.value = String(slice.minZ);
   sliderMaxZ.value = String(slice.maxZ);
+  updateDualRangeFill(sliderMinX, sliderMaxX, fillXRange);
+  updateDualRangeFill(sliderMinZ, sliderMaxZ, fillZRange);
   updateSliceLabels();
 }
 
-function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'iso-ne', demoValue?: '' | 'schematic' | 'litematic'): void {
+function setLoadedChromeVisible(hasSchematic: boolean): void {
+  emptyStateEl.classList.toggle('hidden', hasSchematic);
+  compassWidgetEl.classList.toggle('hidden', !hasSchematic);
+  viewportDockEl.classList.toggle('hidden', !hasSchematic);
+  docMetaEl.classList.toggle('hidden', !hasSchematic);
+  docMetaRuleEl.classList.toggle('hidden', !hasSchematic);
+  btnExportStudio.disabled = !hasSchematic;
+  if (!hasSchematic) {
+    renderStatsEl.textContent = '';
+    invSummaryEl.textContent = 'No schematic loaded';
+    invListEl.innerHTML = '<div class="empty-note">Open a schematic file to inspect its containers and inventories.</div>';
+    matSummaryEl.textContent = 'No schematic loaded';
+    matListEl.innerHTML = '<div class="empty-note">Open a schematic file to view its material breakdown.</div>';
+    inspectorContentEl.innerHTML = '<div class="empty-note">Open a schematic file to inspect blocks, states, signs, and entities.</div>';
+    hoverReadoutEl.textContent = defaultHint();
+  }
+}
+
+function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'iso-ne'): void {
   currentLoaded = loaded;
   highlightedMaterialKey = null;
+  highlightedMaterialLabel = '';
+  highlightedMaterialCount = 0;
+  hasSteppedY = false;
+  gatheredMaterials.clear();
   invVisibleLimit = INV_PAGE_SIZE;
-  // Reset search & filter state so switching schematics never shows an unexpectedly empty list
   invSearchEl.value = '';
   matSearchEl.value = '';
   invFilledOnly = false;
   btnInvNonEmpty.classList.remove('active');
   btnInvNonEmpty.setAttribute('aria-pressed', 'false');
-  if (demoValue !== undefined) {
-    demoSelectEl.value = demoValue;
-  }
+  setLoadedChromeVisible(true);
   engine?.setLoadedSchematic(loaded, preset);
 
   const s = loaded.schematic;
   schemTitleEl.textContent = s.name;
   schemDimsEl.textContent = `${s.width}×${s.height}×${s.length}`;
-  hoverReadoutEl.textContent = DEFAULT_HINT;
+  isHoveringBlock = false;
+  hoverReadoutEl.textContent = defaultHint();
   blockSelDotEl.classList.add('hidden');
 
   const maxX = Math.max(0, s.width - 1);
@@ -214,6 +460,8 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
     el.min = '0';
     el.max = String(maxY);
   }
+  const nonEmpty = getNonEmptyYBounds(loaded);
+  sliderSingleY.value = String(nonEmpty.minY);
   sliderMinX.max = String(maxX);
   sliderMaxX.max = String(maxX);
   sliderMinZ.max = String(maxZ);
@@ -221,8 +469,10 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
 
   hideBlocksInput.value = '';
   document.querySelectorAll('.chip-btn').forEach((b) => b.classList.remove('active'));
+  chkGhostBelow.checked = true;
   setLayerMode('range', false);
   syncSlidersToSlice(defaultSliceBounds(s));
+  updateMaterialHighlightPills();
 
   const regSection = document.getElementById('regions-section')!;
   const regList = document.getElementById('regions-list')!;
@@ -249,18 +499,37 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
   renderInventoriesList();
   renderMaterialsList();
   renderInspector(null);
+  updateSlicePill();
 }
 
 function setLayerMode(mode: 'range' | 'below' | 'single', applySlice = true): void {
+  const prevMode = layerMode;
   layerMode = mode;
   document.getElementById('layer-mode-range')!.classList.toggle('active', mode === 'range');
   document.getElementById('layer-mode-below')!.classList.toggle('active', mode === 'below');
   document.getElementById('layer-mode-single')!.classList.toggle('active', mode === 'single');
   document.getElementById('range-layer-controls')!.classList.toggle('hidden', mode !== 'range');
   document.getElementById('single-layer-controls')!.classList.toggle('hidden', mode === 'range');
+  ghostLayerRow.classList.toggle('hidden', mode !== 'single');
 
   if (!applySlice || !engine || !currentLoaded) return;
-  const y = Number(sliderSingleY.value);
+
+  const nonEmpty = getNonEmptyYBounds(currentLoaded);
+  let y = Number(sliderSingleY.value);
+  if (mode === 'single') {
+    // Never open Single layer mode on an empty top sky slice; default to the lowest non-empty layer (bottom-up building)
+    if (!hasSteppedY || prevMode === 'range' || y < nonEmpty.minY || y > nonEmpty.maxY) {
+      y = Math.min(nonEmpty.maxY, nonEmpty.minY + (nonEmpty.maxY > nonEmpty.minY ? 1 : 0));
+      sliderSingleY.value = String(y);
+    }
+  } else if (mode === 'below') {
+    if (!hasSteppedY || prevMode === 'range' || y < nonEmpty.minY || y > nonEmpty.maxY) {
+      y = Math.max(nonEmpty.minY, Math.ceil((nonEmpty.minY + nonEmpty.maxY) * 0.5));
+      sliderSingleY.value = String(y);
+    }
+  }
+
+  engine.setGhostBelow(mode === 'single' && chkGhostBelow.checked);
   if (mode === 'range') {
     engine.setSlice({ minY: Number(sliderMinY.value), maxY: Number(sliderMaxY.value) });
   } else if (mode === 'below') {
@@ -289,18 +558,11 @@ function updateSliceLabels(): void {
     layerMode === 'below' ? `Y = 0–${sl.maxY}` : `Y = ${sl.minY}`;
   document.getElementById('val-x-range')!.textContent = `${sl.minX}–${sl.maxX}`;
   document.getElementById('val-z-range')!.textContent = `${sl.minZ}–${sl.maxZ}`;
+  updateSlicePill();
 }
 
 function makeItemSprite(itemId: string, damage = 0): HTMLElement {
-  const span = document.createElement('span');
-  span.className = 'sprite-16';
-  if (assetsRef) {
-    const [ix, iy] = resolveItemIconCoords(itemId, damage, assetsRef.itemsAtlas);
-    span.style.backgroundImage = `url(${assetsRef.itemsImage.src})`;
-    span.style.backgroundSize = `${assetsRef.itemsAtlas.width}px ${assetsRef.itemsAtlas.height}px`;
-    span.style.backgroundPosition = `-${ix}px -${iy}px`;
-  }
-  return span;
+  return createMaterialIconElement(itemId, damage, assetsRef, 'sprite-16');
 }
 
 function renderInventoriesList(): void {
@@ -379,7 +641,8 @@ function renderInventoriesList(): void {
     locateBtn.title = `Move camera to (${inv.position.join(', ')})`;
     locateBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      engine?.focusPosition(inv.position[0], inv.position[1], inv.position[2], 7);
+      engine?.focusPosition(inv.position[0], inv.position[1], inv.position[2], 7, true);
+      if (window.innerWidth <= 820) setSidebarOpen(false);
     });
 
     right.append(ss, locateBtn);
@@ -439,10 +702,13 @@ function renderInventoriesList(): void {
   invListEl.appendChild(frag);
 }
 
-function highlightMaterialIn3D(matKey: string | null): void {
+function highlightMaterialIn3D(matKey: string | null, labelOverride?: string): void {
   highlightedMaterialKey = matKey;
   if (!currentLoaded || !engine || !matKey) {
+    highlightedMaterialLabel = '';
+    highlightedMaterialCount = 0;
     engine?.setOverlayOptions({ customHighlights: [] });
+    updateMaterialHighlightPills();
     renderMaterialsList();
     return;
   }
@@ -455,9 +721,10 @@ function highlightMaterialIn3D(matKey: string | null): void {
       .map((x) => x.trim().toLowerCase())
       .filter(Boolean)
   );
-  const [targetBlock, targetSub] = matKey.split(':').length === 3
-    ? [`${matKey.split(':')[0]}:${matKey.split(':')[1]}`, matKey.split(':')[2]]
-    : [matKey, undefined];
+  const [targetBlock, targetSub] =
+    matKey.split(':').length === 3
+      ? [`${matKey.split(':')[0]}:${matKey.split(':')[1]}`, matKey.split(':')[2]]
+      : [matKey, undefined];
   const targetShort = shortName(targetBlock);
 
   const positions: Array<[number, number, number]> = [];
@@ -502,9 +769,31 @@ function highlightMaterialIn3D(matKey: string | null): void {
 
   if (positions.length === 0) {
     highlightedMaterialKey = null;
+    highlightedMaterialLabel = '';
+    highlightedMaterialCount = 0;
+  } else {
+    highlightedMaterialCount = positions.length;
+    if (labelOverride) {
+      highlightedMaterialLabel = labelOverride;
+    } else if (!highlightedMaterialLabel) {
+      highlightedMaterialLabel = formatNiceName(targetBlock);
+    }
   }
   engine.setOverlayOptions({ customHighlights: positions });
+  updateMaterialHighlightPills();
   renderMaterialsList();
+}
+
+function updateMaterialProgress(totalTypes: number): void {
+  const doneCount = gatheredMaterials.size;
+  if (doneCount === 0) {
+    matProgressWrapEl.classList.add('hidden');
+    return;
+  }
+  matProgressWrapEl.classList.remove('hidden');
+  const pct = totalTypes > 0 ? Math.min(100, Math.round((doneCount / totalTypes) * 100)) : 0;
+  matProgressLabelEl.textContent = `${doneCount} / ${totalTypes} types gathered (${pct}%)`;
+  matProgressFillEl.style.width = `${pct}%`;
 }
 
 function renderMaterialsList(): void {
@@ -515,33 +804,45 @@ function renderMaterialsList(): void {
     ? mats.filter((m) => m.variantLabel.toLowerCase().includes(q) || m.blockId.toLowerCase().includes(q))
     : mats;
 
-  const total = filtered.reduce((acc, m) => acc + m.count, 0);
+  updateMaterialProgress(mats.length);
+
+  const totalItems = filtered.reduce((acc, m) => acc + m.count, 0);
   matSummaryEl.innerHTML = '';
   const sumSpan = document.createElement('span');
-  sumSpan.textContent = `${filtered.length} types, ${total.toLocaleString()} blocks in slice`;
+  const voxelNote =
+    !q && totalItems !== currentLoaded.nonAirBlocks && engine.getSlice().minY === 0 && engine.getSlice().maxY === currentLoaded.schematic.height - 1
+      ? ` (${currentLoaded.nonAirBlocks.toLocaleString()} blocks)`
+      : '';
+  sumSpan.textContent = `${filtered.length} types · ${totalItems.toLocaleString()} items${voxelNote}`;
   matSummaryEl.appendChild(sumSpan);
-
-  if (highlightedMaterialKey) {
-    const clearBtn = document.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'link-btn';
-    clearBtn.textContent = 'Clear 3D highlight';
-    clearBtn.addEventListener('click', () => highlightMaterialIn3D(null));
-    matSummaryEl.appendChild(clearBtn);
-  }
 
   matListEl.innerHTML = '';
   const frag = document.createDocumentFragment();
   for (const m of filtered) {
+    const isGathered = gatheredMaterials.has(m.key);
     const row = document.createElement('div');
-    row.className = `mat-row${highlightedMaterialKey === m.key ? ' highlighted' : ''}`;
-    row.title = 'Click to highlight in 3D';
+    row.className = `mat-row${highlightedMaterialKey === m.key ? ' highlighted' : ''}${isGathered ? ' gathered' : ''}`;
+    row.title = 'Click row to highlight in 3D · Check box when gathered';
     row.addEventListener('click', () => {
-      highlightMaterialIn3D(highlightedMaterialKey === m.key ? null : m.key);
+      highlightMaterialIn3D(highlightedMaterialKey === m.key ? null : m.key, m.variantLabel);
     });
 
     const left = document.createElement('div');
     left.className = 'mat-left';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'mat-check';
+    cb.checked = isGathered;
+    cb.title = `Mark ${m.variantLabel} as gathered`;
+    cb.addEventListener('click', (e) => e.stopPropagation());
+    cb.addEventListener('change', () => {
+      if (cb.checked) gatheredMaterials.add(m.key);
+      else gatheredMaterials.delete(m.key);
+      renderMaterialsList();
+    });
+
+    left.appendChild(cb);
     left.appendChild(makeItemSprite(m.iconItemId, m.iconDamage));
     const name = document.createElement('span');
     name.className = 'mat-name';
@@ -599,7 +900,7 @@ function renderInspector(info: HoverInfo | null): void {
     `);
   } else {
     parts.push(
-      '<div class="empty-note">Select any block in the viewport to inspect its 1.12.2 state and TileEntity NBT.</div>'
+      '<div class="empty-note">Click any block in the viewport to inspect its 1.12.2 state, coordinates, and TileEntity NBT. Double-click containers to open their inventory.</div>'
     );
   }
 
@@ -643,13 +944,13 @@ function renderInspector(info: HoverInfo | null): void {
   inspectorContentEl.querySelectorAll<HTMLButtonElement>('[data-focus-sign]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const sg = currentLoaded?.signs[Number(btn.dataset.focusSign)];
-      if (sg) engine?.focusPosition(sg.position[0], sg.position[1], sg.position[2], 7);
+      if (sg) engine?.focusPosition(sg.position[0], sg.position[1], sg.position[2], 7, true);
     });
   });
   inspectorContentEl.querySelectorAll<HTMLButtonElement>('[data-focus-entity]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const ent = currentLoaded?.schematic.entities[Number(btn.dataset.focusEntity)];
-      if (ent) engine?.focusPosition(ent.x, ent.y, ent.z, 7);
+      if (ent) engine?.focusPosition(ent.x, ent.y, ent.z, 7, true);
     });
   });
 }
@@ -659,6 +960,18 @@ function downloadDataUrl(dataUrl: string, filename: string): void {
   a.href = dataUrl;
   a.download = filename;
   a.click();
+}
+
+async function copyDataUrlToClipboard(dataUrl: string): Promise<boolean> {
+  try {
+    if (!navigator.clipboard || typeof ClipboardItem === 'undefined') return false;
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function escapeHtml(s: string): string {
@@ -683,28 +996,91 @@ function syncHiddenFromInput(): void {
   }
 }
 
+function isExportModalOpen(): boolean {
+  return !exportModalBackdropEl.classList.contains('hidden');
+}
+
+function openExportModal(mode: 'single' | 'sheet' | 'inventories' = 'single'): void {
+  setExportMode(mode);
+  chkExportTransparent.checked = engine?.getStudioSettings().backdrop === 'transparent';
+  chkExportEmptyInv.checked = false;
+  exportModalBackdropEl.classList.remove('hidden');
+  studioPopoverEl.classList.add('hidden');
+  btnStudio.classList.remove('active');
+  btnStudio.setAttribute('aria-expanded', 'false');
+}
+
+function closeExportModal(): void {
+  exportModalBackdropEl.classList.add('hidden');
+}
+
+function setExportMode(mode: 'single' | 'sheet' | 'inventories'): void {
+  exportMode = mode;
+  document.querySelectorAll<HTMLButtonElement>('[data-export-mode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.exportMode === mode);
+  });
+  exportResFieldEl.classList.toggle('hidden', mode !== 'single');
+  export3dOptionsEl.classList.toggle('hidden', mode === 'inventories');
+  rowExportCaptionEl.classList.toggle('hidden', mode !== 'single');
+  exportInvOptionsEl.classList.toggle('hidden', mode !== 'inventories');
+}
+
+async function generateExportDataUrl(): Promise<{ dataUrl: string; filename: string }> {
+  if (!engine || !currentLoaded || !assetsRef) {
+    throw new Error('Viewer not ready');
+  }
+  const baseName = currentLoaded.schematic.name.replace(/\s+/g, '-');
+  if (exportMode === 'inventories') {
+    const dataUrl = renderInventoriesSheetToDataUrl(currentLoaded.inventories, assetsRef, {
+      includeEmpty: chkExportEmptyInv.checked,
+      schematicName: currentLoaded.schematic.name,
+    });
+    return { dataUrl, filename: `${baseName}-inventories.png` };
+  }
+  if (exportMode === 'sheet') {
+    const dataUrl = await engine.captureContactSheet({
+      hideGridAxes: chkExportClean.checked,
+      hideWireframes: chkExportClean.checked,
+      transparent: chkExportTransparent.checked,
+    });
+    return { dataUrl, filename: `${baseName}-4view.png` };
+  }
+
+  let width: number | undefined;
+  let height: number | undefined;
+  if (exportResSelectEl.value !== 'viewport') {
+    const [w, h] = exportResSelectEl.value.split('x').map(Number);
+    width = w;
+    height = h;
+  }
+  const dataUrl = await engine.captureStudioPNG({
+    width,
+    height,
+    transparent: chkExportTransparent.checked,
+    cleanOverlays: true,
+    hideGridAxes: chkExportClean.checked,
+    hideWireframes: chkExportClean.checked,
+    includeCaption: chkExportCaption.checked,
+  });
+  return { dataUrl, filename: `${baseName}-render.png` };
+}
+
 function wireUI(): void {
   const fileInput = document.getElementById('file-input') as HTMLInputElement;
   document.getElementById('btn-open-file')!.addEventListener('click', () => fileInput.click());
+  document.getElementById('btn-empty-open')!.addEventListener('click', () => fileInput.click());
 
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files?.[0];
     if (!f) return;
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
-      applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name), 'iso-ne', '');
+      applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name), 'iso-ne');
+      showToast(`Loaded ${f.name}`);
     } catch (err) {
       showNotice(`Could not open ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       fileInput.value = '';
-    }
-  });
-
-  demoSelectEl.addEventListener('change', () => {
-    if (demoSelectEl.value === 'litematic') {
-      applyLoadedSchematic(loadSchematicFromBytes(buildDemo112LitematicBytes(), 'demo-1.12.2.litematic'), 'iso-ne', 'litematic');
-    } else if (demoSelectEl.value === 'schematic') {
-      applyLoadedSchematic(loadSchematicFromBytes(buildDemo112SchematicBytes(), 'demo-1.12.2-sorter.schematic'), 'iso-ne', 'schematic');
     }
   });
 
@@ -713,7 +1089,90 @@ function wireUI(): void {
   });
 
   document.getElementById('compass-widget')!.addEventListener('click', () => {
-    engine?.setPreset('iso-ne');
+    engine?.setPreset('iso-ne', true);
+  });
+
+  // Studio Popover
+  const toggleStudio = (force?: boolean) => {
+    const show = force ?? studioPopoverEl.classList.contains('hidden');
+    studioPopoverEl.classList.toggle('hidden', !show);
+    btnStudio.classList.toggle('active', show);
+    btnStudio.setAttribute('aria-expanded', String(show));
+    if (show) {
+      toggleShortcuts(false);
+      // Close mobile Inspector slide-over drawer so Studio popover is never trapped behind it
+      if (window.innerWidth <= 820) {
+        setSidebarOpen(false);
+      }
+    }
+  };
+  btnStudio.addEventListener('click', () => toggleStudio());
+  document.getElementById('studio-close')!.addEventListener('click', () => toggleStudio(false));
+
+  document.querySelectorAll<HTMLButtonElement>('[data-backdrop]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!engine) return;
+      const backdrop = btn.dataset.backdrop as BackdropPresetId;
+      const theme = BACKDROP_THEMES[backdrop];
+      const patch: Partial<StudioSettings> = { backdrop };
+      if (theme.defaultSunAzimuth !== undefined) patch.sunAzimuth = theme.defaultSunAzimuth;
+      if (theme.defaultSunElevation !== undefined) patch.sunElevation = theme.defaultSunElevation;
+      const updated = engine.setStudioSettings(patch);
+      syncStudioUI(updated);
+    });
+  });
+
+  chkShadows.addEventListener('change', () => {
+    if (!engine) return;
+    syncStudioUI(engine.setStudioSettings({ shadows: chkShadows.checked }));
+  });
+  chkEmissive.addEventListener('change', () => {
+    if (!engine) return;
+    syncStudioUI(engine.setStudioSettings({ emissiveGlow: chkEmissive.checked }));
+  });
+  sliderSunAz.addEventListener('input', () => {
+    if (!engine) return;
+    syncStudioUI(engine.setStudioSettings({ sunAzimuth: Number(sliderSunAz.value) }));
+  });
+  sliderSunEl.addEventListener('input', () => {
+    if (!engine) return;
+    syncStudioUI(engine.setStudioSettings({ sunElevation: Number(sliderSunEl.value) }));
+  });
+  sliderAo.addEventListener('input', () => {
+    if (!engine) return;
+    syncStudioUI(engine.setStudioSettings({ aoStrength: Number(sliderAo.value) / 100 }));
+  });
+
+  // Export Studio Modal
+  btnExportStudio.addEventListener('click', () => {
+    if (currentLoaded) openExportModal('single');
+  });
+  document.getElementById('export-modal-close')!.addEventListener('click', () => closeExportModal());
+  exportModalBackdropEl.addEventListener('click', (e) => {
+    if (e.target === exportModalBackdropEl) closeExportModal();
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-export-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => setExportMode(btn.dataset.exportMode as 'single' | 'sheet' | 'inventories'));
+  });
+  document.getElementById('btn-export-download')!.addEventListener('click', async () => {
+    try {
+      const { dataUrl, filename } = await generateExportDataUrl();
+      downloadDataUrl(dataUrl, filename);
+      closeExportModal();
+      showToast(`Saved ${filename}`);
+    } catch (err) {
+      showNotice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  document.getElementById('btn-export-copy')!.addEventListener('click', async () => {
+    try {
+      const { dataUrl } = await generateExportDataUrl();
+      const ok = await copyDataUrlToClipboard(dataUrl);
+      closeExportModal();
+      showToast(ok ? 'PNG copied to clipboard' : 'Clipboard unavailable — use Download PNG');
+    } catch (err) {
+      showNotice(`Copy failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   });
 
   const toggleShortcuts = (force?: boolean) => {
@@ -721,8 +1180,19 @@ function wireUI(): void {
     shortcutsPopoverEl.classList.toggle('hidden', !show);
     btnShortcuts.classList.toggle('active', show);
     btnShortcuts.setAttribute('aria-expanded', String(show));
+    if (show) {
+      studioPopoverEl.classList.add('hidden');
+      btnStudio.classList.remove('active');
+      btnStudio.setAttribute('aria-expanded', 'false');
+    }
   };
   btnShortcuts.addEventListener('click', () => toggleShortcuts());
+
+  // Close popovers when clicking viewport
+  viewportEl.addEventListener('pointerdown', () => {
+    if (!studioPopoverEl.classList.contains('hidden')) toggleStudio(false);
+    if (!shortcutsPopoverEl.classList.contains('hidden')) toggleShortcuts(false);
+  });
 
   let dragDepth = 0;
   window.addEventListener('dragenter', (e) => {
@@ -743,16 +1213,27 @@ function wireUI(): void {
     if (!f) return;
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
-      applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name), 'iso-ne', '');
+      applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name), 'iso-ne');
+      showToast(`Loaded ${f.name}`);
     } catch (err) {
       showNotice(`Could not read ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
+  // Camera dock buttons
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      engine?.setPreset(btn.dataset.preset as CameraPreset);
+      engine?.setPreset(btn.dataset.preset as CameraPreset, true);
     });
+  });
+
+  document.getElementById('btn-fit')!.addEventListener('click', () => {
+    engine?.fitView(true);
+  });
+
+  btnSpin.addEventListener('click', () => {
+    if (!engine) return;
+    engine.setTurntable(!engine.isTurntableActive());
   });
 
   btnOrtho.addEventListener('click', () => {
@@ -783,41 +1264,31 @@ function wireUI(): void {
     btnContainers.classList.toggle('active', next);
   });
 
-  btnModeWebgl.addEventListener('click', () => {
+  const switchBackend = (mode: BackendMode) => {
     if (!engine) return;
-    const actual = engine.setBackendMode('webgl');
-    updateBackendUI(actual, engine.webglFallbackReason);
-  });
-
-  btnMode2d.addEventListener('click', () => {
-    if (!engine) return;
-    const actual = engine.setBackendMode('software2d');
-    updateBackendUI(actual, undefined);
-  });
-
-  document.getElementById('btn-shot')!.addEventListener('click', () => {
-    if (!engine || !currentLoaded) return;
-    downloadDataUrl(engine.capturePNG(), `${currentLoaded.schematic.name}.png`);
-  });
-
-  document.getElementById('btn-sheet')!.addEventListener('click', async () => {
-    if (!engine || !currentLoaded) return;
-    const url = await engine.captureContactSheet();
-    downloadDataUrl(url, `${currentLoaded.schematic.name}-sheet.png`);
-  });
+    const actual = engine.setBackendMode(mode);
+    updateBackendUI(actual, mode === 'webgl' ? engine.webglFallbackReason : undefined);
+  };
+  btnModeWebgl.addEventListener('click', () => switchBackend('webgl'));
+  btnMode2d.addEventListener('click', () => switchBackend('software2d'));
+  btnModeWebglSm.addEventListener('click', () => switchBackend('webgl'));
+  btnMode2dSm.addEventListener('click', () => switchBackend('software2d'));
 
   document.getElementById('btn-export-inv-png')!.addEventListener('click', () => {
     if (!currentLoaded || !assetsRef) return;
-    const url = renderInventoriesSheetToDataUrl(currentLoaded.inventories, assetsRef);
+    const url = renderInventoriesSheetToDataUrl(currentLoaded.inventories, assetsRef, {
+      includeEmpty: !invFilledOnly && currentLoaded.inventories.every((i) => i.totalItems === 0),
+      schematicName: currentLoaded.schematic.name,
+    });
     downloadDataUrl(url, `${currentLoaded.schematic.name}-inventories.png`);
+    showToast('Saved inventories sheet PNG');
   });
 
-  const toggleSidebarBtn = document.getElementById('btn-toggle-sidebar')!;
   toggleSidebarBtn.addEventListener('click', () => {
-    const sb = document.getElementById('sidebar')!;
-    const hidden = sb.classList.toggle('hidden');
-    toggleSidebarBtn.setAttribute('aria-pressed', String(!hidden));
+    const isHidden = sidebarEl.classList.contains('hidden');
+    setSidebarOpen(isHidden);
   });
+  sidebarBackdropEl.addEventListener('click', () => setSidebarOpen(false));
 
   document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -844,20 +1315,31 @@ function wireUI(): void {
   });
 
   matSearchEl.addEventListener('input', () => renderMaterialsList());
+  document.getElementById('btn-clear-gathered')!.addEventListener('click', () => {
+    gatheredMaterials.clear();
+    renderMaterialsList();
+  });
+  document.getElementById('btn-clear-mat-highlight')!.addEventListener('click', () => highlightMaterialIn3D(null));
+  document.getElementById('mat-pill-clear')!.addEventListener('click', () => highlightMaterialIn3D(null));
 
   document.getElementById('btn-export-csv')!.addEventListener('click', () => {
     if (!currentLoaded || !engine) return;
     const mats = computeMaterialList(currentLoaded.schematic, engine.getSlice());
-    const csv = ['Block,ID,Count,Stacks', ...mats.map((m) => `"${m.variantLabel}","${m.blockId}",${m.count},"${m.stacks}"`)].join('\n');
+    const csv = [
+      'Block,ID,Count,Stacks,Gathered',
+      ...mats.map((m) => `"${m.variantLabel}","${m.blockId}",${m.count},"${m.stacks}",${gatheredMaterials.has(m.key) ? 'Yes' : 'No'}`),
+    ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     downloadDataUrl(url, `${currentLoaded.schematic.name}-materials.csv`);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Saved materials CSV');
   });
 
   // 3-way vertical layer mode: Range | Below | Single
   const setSteppedY = (y: number) => {
     if (!currentLoaded || !engine) return;
+    hasSteppedY = true;
     const maxY = Math.max(0, currentLoaded.schematic.height - 1);
     const clamped = Math.max(0, Math.min(maxY, y));
     sliderSingleY.value = String(clamped);
@@ -878,36 +1360,87 @@ function wireUI(): void {
   document.getElementById('layer-prev')!.addEventListener('click', () => setSteppedY(Number(sliderSingleY.value) - 1));
   document.getElementById('layer-next')!.addEventListener('click', () => setSteppedY(Number(sliderSingleY.value) + 1));
 
-  // Builder keyboard shortcuts (inactive while typing or when modal is open)
+  chkGhostBelow.addEventListener('change', () => {
+    engine?.setGhostBelow(layerMode === 'single' && chkGhostBelow.checked);
+    updateSlicePill();
+  });
+
+  // Floating Active Slice Pill quick controls
+  document.getElementById('slice-pill-down')!.addEventListener('click', () => {
+    if (layerMode === 'range') setLayerMode('single', false);
+    setSteppedY(Number(sliderSingleY.value) - 1);
+  });
+  document.getElementById('slice-pill-up')!.addEventListener('click', () => {
+    if (layerMode === 'range') setLayerMode('single', false);
+    setSteppedY(Number(sliderSingleY.value) + 1);
+  });
+  slicePillGhostBtn.addEventListener('click', () => {
+    chkGhostBelow.checked = !chkGhostBelow.checked;
+    engine?.setGhostBelow(layerMode === 'single' && chkGhostBelow.checked);
+    updateSlicePill();
+  });
+
+  const resetSliceBounds = () => {
+    if (!currentLoaded || !engine) return;
+    const full = defaultSliceBounds(currentLoaded.schematic);
+    setLayerMode('range', false);
+    engine.setGhostBelow(false);
+    engine.setSlice(full);
+    syncSlidersToSlice(full);
+    refreshMaterialHighlightAndList();
+  };
+  document.getElementById('slice-pill-exit')!.addEventListener('click', resetSliceBounds);
+  document.getElementById('btn-reset-slice')!.addEventListener('click', resetSliceBounds);
+
+  // Builder keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
     if (modal.isOpen()) return;
-    if (e.key === 'Escape' && !shortcutsPopoverEl.classList.contains('hidden')) {
-      toggleShortcuts(false);
+    if (isExportModalOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeExportModal();
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (!studioPopoverEl.classList.contains('hidden')) toggleStudio(false);
+      else if (!shortcutsPopoverEl.classList.contains('hidden')) toggleShortcuts(false);
       return;
     }
     if (e.key === '?') {
       toggleShortcuts();
+    } else if (e.key === 'l' || e.key === 'L') {
+      toggleStudio();
+    } else if (e.key === 'e' || e.key === 'E') {
+      if (currentLoaded) openExportModal('single');
+    } else if (e.key === 'i' || e.key === 'I') {
+      setSidebarOpen(sidebarEl.classList.contains('hidden'));
     } else if (e.key === '[' || e.key === ']') {
       if (layerMode === 'range') {
         setLayerMode('single', false);
+        engine?.setGhostBelow(chkGhostBelow.checked);
       }
       setSteppedY(Number(sliderSingleY.value) + (e.key === ']' ? 1 : -1));
     } else if (e.key === '1') {
-      engine?.setPreset('iso-ne');
+      engine?.setPreset('iso-ne', true);
     } else if (e.key === '2') {
-      engine?.setPreset('iso-sw');
+      engine?.setPreset('iso-sw', true);
     } else if (e.key === '3') {
-      engine?.setPreset('front');
+      engine?.setPreset('front', true);
     } else if (e.key === '4') {
-      engine?.setPreset('top');
+      engine?.setPreset('top', true);
     } else if (e.key === 'r' || e.key === 'R') {
-      engine?.setPreset('iso-ne');
+      engine?.fitView(true);
+    } else if (e.key === 't' || e.key === 'T') {
+      btnSpin.click();
     } else if (e.key === 'o' || e.key === 'O') {
       btnOrtho.click();
     } else if (e.key === 'g' || e.key === 'G') {
       btnGrid.click();
+    } else if (e.key === 'a' || e.key === 'A') {
+      btnAxes.click();
     } else if (e.key === 'c' || e.key === 'C') {
       btnContainers.click();
     }
@@ -921,6 +1454,8 @@ function wireUI(): void {
     const maxX = Math.max(Number(sliderMinX.value), Number(sliderMaxX.value));
     const minZ = Math.min(Number(sliderMinZ.value), Number(sliderMaxZ.value));
     const maxZ = Math.max(Number(sliderMinZ.value), Number(sliderMaxZ.value));
+    updateDualRangeFill(sliderMinX, sliderMaxX, fillXRange);
+    updateDualRangeFill(sliderMinZ, sliderMaxZ, fillZRange);
     engine.setSlice(layerMode === 'range' ? { minX, maxX, minY, maxY, minZ, maxZ } : { minX, maxX, minZ, maxZ });
     updateSliceLabels();
     refreshMaterialHighlightAndList();
@@ -929,16 +1464,6 @@ function wireUI(): void {
   for (const s of [sliderMinY, sliderMaxY, sliderMinX, sliderMaxX, sliderMinZ, sliderMaxZ]) {
     s.addEventListener('input', syncRanges);
   }
-
-  // Non-destructive Reset bounds: ONLY resets slice bounds without touching camera, hidden filters, or selection
-  document.getElementById('btn-reset-slice')!.addEventListener('click', () => {
-    if (!currentLoaded || !engine) return;
-    const full = defaultSliceBounds(currentLoaded.schematic);
-    setLayerMode('range', false);
-    engine.setSlice(full);
-    syncSlidersToSlice(full);
-    refreshMaterialHighlightAndList();
-  });
 
   hideBlocksInput.addEventListener('input', syncHiddenFromInput);
 
@@ -963,6 +1488,24 @@ function wireUI(): void {
       syncHiddenFromInput();
     });
   });
+
+  // Auto-collapse inspector & update touch/desktop status hint immediately on viewport resize
+  let lastWasNarrow = window.innerWidth <= 820;
+  window.addEventListener('resize', () => {
+    const isNarrow = window.innerWidth <= 820;
+    if (isNarrow && !lastWasNarrow) {
+      setSidebarOpen(false);
+    } else if (!isNarrow && lastWasNarrow) {
+      sidebarBackdropEl.classList.add('hidden');
+    } else if (isNarrow && !sidebarEl.classList.contains('hidden')) {
+      sidebarBackdropEl.classList.remove('hidden');
+    }
+    lastWasNarrow = isNarrow;
+    if (!isHoveringBlock) {
+      hoverReadoutEl.textContent = defaultHint();
+    }
+    renderFooterStats();
+  });
 }
 
 async function init(): Promise<void> {
@@ -983,23 +1526,23 @@ async function init(): Promise<void> {
     {
       onBackendChange: (mode, reason) => updateBackendUI(mode, reason),
       onCameraChange: (yaw) => updateCompass(yaw),
-      isInputBlocked: () => modal.isOpen(),
-      onStatsChange: ({ quads, visibleBlocks, buildMs, backend }) => {
-        if (!currentLoaded) return;
-        const total = currentLoaded.nonAirBlocks;
-        const blockStr =
-          visibleBlocks < total
-            ? `${visibleBlocks.toLocaleString()} / ${total.toLocaleString()} blocks`
-            : `${total.toLocaleString()} blocks`;
-        renderStatsEl.textContent = `${blockStr}  ${quads.toLocaleString()} quads  ${buildMs} ms  ${backend === 'webgl' ? 'WebGL' : 'Software 2D'}`;
+      onPresetChange: (preset) => updateActivePresetUI(preset),
+      onTurntableChange: (active) => btnSpin.classList.toggle('active', active),
+      isInputBlocked: () => modal.isOpen() || isExportModalOpen(),
+      onStatsChange: (stats) => {
+        lastStats = stats;
+        renderFooterStats();
       },
       onHover: (info) => {
+        isHoveringBlock = Boolean(info);
         if (!info) {
-          hoverReadoutEl.textContent = DEFAULT_HINT;
+          hoverReadoutEl.textContent = defaultHint();
           return;
         }
         const invCue = info.inventory
-          ? `<span class="inv-cue">${escapeHtml(info.inventory.title)} (SS ${info.inventory.comparatorSignal}, click to open)</span>`
+          ? `<span class="inv-cue">${escapeHtml(info.inventory.title)} (SS ${info.inventory.comparatorSignal}${
+              activeTabName === 'inspector' ? ', dbl-click to open' : ', click to open'
+            })</span>`
           : info.signText
             ? `<span class="inv-cue">"${escapeHtml(info.signText)}"</span>`
             : '';
@@ -1009,10 +1552,16 @@ async function init(): Promise<void> {
       },
       onSelect: (info) => {
         renderInspector(info);
+        // When user is actively inspecting blocks in the Block tab, don't hijack screen with inventory modal on single-click!
+        if (info?.inventory && activeTabName !== 'inspector') {
+          modal.open(info.inventory);
+        } else if (info && activeTabName !== 'inspector') {
+          activateTab('inspector');
+        }
+      },
+      onDoubleClick: (info) => {
         if (info?.inventory) {
           modal.open(info.inventory);
-        } else if (info) {
-          activateTab('inspector');
         }
       },
     },
@@ -1020,12 +1569,12 @@ async function init(): Promise<void> {
   );
 
   updateBackendUI(engine.backendMode, engine.webglFallbackReason);
+  syncStudioUI(engine.getStudioSettings());
   wireUI();
 
-  // Start inspector drawer collapsed on narrow mobile viewports so the 3D stage is unobstructed
-  if (!isHeadless && window.innerWidth <= 680) {
-    document.getElementById('sidebar')!.classList.add('hidden');
-    document.getElementById('btn-toggle-sidebar')!.setAttribute('aria-pressed', 'false');
+  // Start inspector drawer collapsed on narrow mobile/tablet viewports so the 3D stage is unobstructed
+  if (!isHeadless && window.innerWidth <= 820) {
+    setSidebarOpen(false);
   }
 
   const fileUrl = params.get('file');
@@ -1033,11 +1582,10 @@ async function init(): Promise<void> {
   if (fileUrl) {
     const res = await fetch(fileUrl);
     const bytes = new Uint8Array(await res.arrayBuffer());
-    applyLoadedSchematic(loadSchematicFromBytes(bytes, fileUrl.split('/').pop() || 'schematic'), preset, '');
-  } else if (params.get('demo') === 'litematic') {
-    applyLoadedSchematic(loadSchematicFromBytes(buildDemo112LitematicBytes(), 'demo-1.12.2.litematic'), preset, 'litematic');
+    applyLoadedSchematic(loadSchematicFromBytes(bytes, fileUrl.split('/').pop() || 'schematic'), preset);
   } else {
-    applyLoadedSchematic(loadSchematicFromBytes(buildDemo112SchematicBytes(), 'demo-1.12.2-sorter.schematic'), preset, 'schematic');
+    setLoadedChromeVisible(false);
+    engine.renderNow();
   }
 
   if (params.get('ortho') === '1') {
@@ -1062,16 +1610,7 @@ window.__SCHEM_VIEWER__ = {
     await readyPromise;
     const bytes = typeof data === 'string' ? decodeBase64(data) : data;
     const loaded = loadSchematicFromBytes(bytes, fileName);
-    applyLoadedSchematic(loaded, 'iso-ne', '');
-    return makeSummary(loaded);
-  },
-  loadDemo(kind = 'schematic') {
-    const bytes = kind === 'litematic' ? buildDemo112LitematicBytes() : buildDemo112SchematicBytes();
-    const loaded = loadSchematicFromBytes(
-      bytes,
-      kind === 'litematic' ? 'demo-1.12.2.litematic' : 'demo-1.12.2-sorter.schematic'
-    );
-    applyLoadedSchematic(loaded, 'iso-ne', kind);
+    applyLoadedSchematic(loaded, 'iso-ne');
     return makeSummary(loaded);
   },
   setBackend(mode) {
@@ -1082,8 +1621,17 @@ window.__SCHEM_VIEWER__ = {
   getBackend() {
     return engine!.backendMode;
   },
+  setStudio(partial) {
+    const updated = engine!.setStudioSettings(partial);
+    syncStudioUI(updated);
+    engine!.renderNow();
+    return updated;
+  },
+  getStudio() {
+    return engine!.getStudioSettings();
+  },
   setPreset(preset) {
-    engine!.setPreset(preset);
+    engine!.setPreset(preset, false);
     engine!.renderNow();
   },
   setCamera(cfg) {
@@ -1127,7 +1675,10 @@ window.__SCHEM_VIEWER__ = {
   captureContactSheet(opts) {
     return engine!.captureContactSheet(opts);
   },
-  captureInventoriesPNG(maxContainers = 12) {
-    return renderInventoriesSheetToDataUrl(currentLoaded!.inventories, assetsRef!, maxContainers);
+  captureInventoriesPNG(maxContainers) {
+    return renderInventoriesSheetToDataUrl(currentLoaded!.inventories, assetsRef!, {
+      maxContainers,
+      schematicName: currentLoaded!.schematic.name,
+    });
   },
 };

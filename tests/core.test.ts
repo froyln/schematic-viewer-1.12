@@ -295,4 +295,34 @@ describe('1.12.2 Blockstate asset file mapping', () => {
     expect(loaded.signs.length).toBe(1);
     expect(loaded.signs[0].lines[0]).toBe('No-ID Sign');
   });
+
+  it('extracts 1.12.2 JSON text-component signs (extra arrays, quoted strings, null lines)', () => {
+    const W = 2, H = 1, L = 1;
+    const blocks = new Uint8Array([63, 68]); // standing_sign, wall_sign
+    const data = new Uint8Array([8, 2]);
+    const schemBytes = writeNbt('Schematic', {
+      Width: nbt.short(W),
+      Height: nbt.short(H),
+      Length: nbt.short(L),
+      Blocks: nbt.byteArray(blocks),
+      Data: nbt.byteArray(data),
+      TileEntities: nbt.list(TAG_COMPOUND, [
+        nbt.compound({
+          id: nbt.string('minecraft:sign'),
+          x: nbt.int(0),
+          y: nbt.int(0),
+          z: nbt.int(0),
+          Text1: nbt.string('{"extra":[{"text":"Iron "},{"color":"gold","text":"Farm"}],"text":""}'),
+          Text2: nbt.string('"Line Two"'),
+          Text3: nbt.string('null'),
+          Text4: nbt.string('""'),
+        }),
+      ]),
+      Entities: nbt.list(TAG_COMPOUND, []),
+    });
+
+    const loaded = loadSchematicFromBytes(schemBytes, 'json-signs.schematic');
+    expect(loaded.signs.length).toBe(1);
+    expect(loaded.signs[0].lines).toEqual(['Iron Farm', 'Line Two', '', '']);
+  });
 });

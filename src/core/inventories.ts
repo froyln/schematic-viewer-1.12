@@ -209,12 +209,35 @@ export function parseItemList(rawItems: unknown): ItemStack[] {
   return stacks;
 }
 
+function extractJsonText(node: unknown): string {
+  if (node === null || node === undefined) return '';
+  if (typeof node === 'string') return node;
+  if (typeof node === 'number' || typeof node === 'boolean') return String(node);
+  if (Array.isArray(node)) return node.map(extractJsonText).join('');
+  if (typeof node === 'object') {
+    const rec = node as Record<string, unknown>;
+    let out = typeof rec.text === 'string' ? rec.text : '';
+    if (Array.isArray(rec.extra)) {
+      out += rec.extra.map(extractJsonText).join('');
+    }
+    return out;
+  }
+  return '';
+}
+
 function stripFormatting(s: string): string {
-  // Handle JSON text components if from newer formats, and strip § color codes
-  if (s.startsWith('{') && s.endsWith('}')) {
+  const trimmed = s.trim();
+  if (!trimmed || trimmed === 'null') return '';
+  // Handle Minecraft JSON text components (objects, arrays, and JSON-quoted strings like "Hello" or "")
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
+  ) {
     try {
-      const parsed = JSON.parse(s) as { text?: string };
-      if (typeof parsed.text === 'string') s = parsed.text;
+      const parsed: unknown = JSON.parse(trimmed);
+      const extracted = extractJsonText(parsed);
+      s = extracted;
     } catch {
       // keep raw
     }
@@ -642,13 +665,17 @@ export function extractSigns(schem: Schematic): SignInfo[] {
   const signs: SignInfo[] = [];
   for (const te of schem.tileEntities.values()) {
     const blk = shortName(getBlockAt(schem, te.x, te.y, te.z).name);
+    const frontText = te.raw.front_text as Record<string, unknown> | undefined;
     const isSign =
       te.id === 'minecraft:sign' ||
       blk === 'standing_sign' ||
       blk === 'wall_sign' ||
-      te.raw.Text1 !== undefined;
+      te.raw.Text1 !== undefined ||
+      Array.isArray(frontText?.messages);
     if (!isSign) continue;
-    const lines = [1, 2, 3, 4].map((n) => stripFormatting(String(te.raw[`Text${n}`] ?? '')));
+    const lines = Array.isArray(frontText?.messages)
+      ? [0, 1, 2, 3].map((i) => stripFormatting(String((frontText!.messages as unknown[])[i] ?? '')))
+      : [1, 2, 3, 4].map((n) => stripFormatting(String(te.raw[`Text${n}`] ?? '')));
     if (lines.some((l) => l.trim().length > 0)) {
       signs.push({ position: [te.x, te.y, te.z], lines });
     }

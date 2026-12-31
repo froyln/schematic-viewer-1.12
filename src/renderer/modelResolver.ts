@@ -808,7 +808,7 @@ export class ModelResolver112 {
       return { quads: [...base, ...lid], ao: true };
     }
 
-    // 3. Water & Lava fluids
+    // 3. Water & Lava fluids (base fallback model; chunkMesher builds smooth 4-corner sloped fluid surfaces)
     if (s === 'water' || s === 'flowing_water' || s === 'lava' || s === 'flowing_lava') {
       const isWater = s.includes('water');
       const level = Number(state.properties.level ?? 0);
@@ -821,9 +821,13 @@ export class ModelResolver112 {
           ? 'blocks/lava_flow'
           : 'blocks/lava_still';
       const entry = this.atlas.textures[texKey] ?? this.atlas.textures.missing;
-      const tint: [number, number, number] = isWater ? hexToRgb(0x3f76e4) : [1, 1, 1];
+      // 1.12.2 water_still / water_flow textures are already pre-colored blue — never double-tint!
+      const tint: [number, number, number] = [1, 1, 1];
       const layer: RenderLayer = isWater ? 'translucent' : 'opaque';
       const y1 = hPx / 16;
+      // water_flow is 32x32 (2x2 tiles); sample 16x16 sub-tile for authentic 1.12.2 texel density
+      const tileW = Math.min(16, entry.w);
+      const tileH = Math.min(16, entry.h);
 
       const quads: BakedQuad[] = [];
       const dirs: FaceDir[] = ['up', 'down', 'north', 'south', 'east', 'west'];
@@ -831,8 +835,8 @@ export class ModelResolver112 {
         const verts = buildFaceVerts(dir, 0, 0, 0, 1, y1, 1);
         const u0 = entry.x / this.atlas.width;
         const v0 = entry.y / this.atlas.height;
-        const u1 = (entry.x + entry.w) / this.atlas.width;
-        const v1 = (entry.y + entry.h) / this.atlas.height;
+        const u1 = (entry.x + tileW) / this.atlas.width;
+        const v1 = (entry.y + tileH) / this.atlas.height;
         quads.push({
           verts,
           uvs: [
@@ -841,7 +845,7 @@ export class ModelResolver112 {
             [u1, v1],
             [u1, v0],
           ],
-          atlasRect: [entry.x, entry.y, entry.w, entry.h],
+          atlasRect: [entry.x, entry.y, tileW, tileH],
           uvLocal: [0, 0, 0, 1, 1, 1, 1, 0],
           normal: FACE_NORMALS[dir],
           cullface: dir === 'up' && hPx < 16 ? null : dir,
@@ -1153,64 +1157,240 @@ export function buildEntityQuads112(
     }));
   }
 
-  // 3. Minecarts (regular, hopper, chest, tnt, furnace)
+  // 3. Authentic Minecraft 1.12.2 Hollow Open-Top Minecarts + Miniature 3D Cargo Blocks!
   if (!s.includes('minecart')) return [];
   const tex = 'entity/minecart';
-  const quads: BakedQuad[] = [];
-  // Minecart hull: 16x8x12 px centered at (0,0,0) -> X: -8..8, Y: 0..8, Z: -6..6
-  // Note: makeEntityBoxQuads takes 0..16 coords, so we offset by +8/+6 and shift back after!
-  const rawHull = makeEntityBoxQuads(
-    [0, 1, 2],
-    [16, 9, 14],
-    tex,
-    64,
-    32,
-    {
-      down: [20, 0, 36, 12],
-      up: [4, 0, 20, 12],
-      north: [0, 12, 16, 20],
-      south: [16, 12, 32, 20],
-      east: [32, 12, 44, 20],
-      west: [44, 12, 56, 20],
-    },
-    atlas
+  const rawQuads: BakedQuad[] = [];
+
+  // Read entity yaw from NBT Rotation[0] so minecarts align cleanly along N/S or E/W tracks
+  let yawDeg = 0;
+  if (Array.isArray(raw?.Rotation) && typeof raw.Rotation[0] === 'number') {
+    yawDeg = raw.Rotation[0];
+  }
+
+  // Exact Minecraft 1.12.2 ModelMinecart geometry (centered around [8, 0, 8] in 0..16 px space):
+  // Length = 20px (X: -2..18), Width = 16px (Z: 0..16), Height = 10px (Y: 1..11, sitting cleanly on rail)
+  // Exact 64x32 entity/minecart UV regions:
+  //   Outer side wall: [2, 2, 18, 10]
+  //   Inner dotted wall: [20, 2, 36, 10]
+  //   Wall top rim: [2, 0, 18, 2]
+  //   Bottom plate underside: [2, 12, 22, 28]
+  //   Inner brown floor: [46, 12, 62, 24]
+  const wallRim: [number, number, number, number] = [2, 0, 18, 2];
+  const endWallRim: [number, number, number, number] = [2, 0, 4, 2];
+  const outerWall: [number, number, number, number] = [2, 2, 18, 10];
+  const innerWall: [number, number, number, number] = [20, 2, 36, 10];
+
+  // Bottom floor slab (20x2x16 px)
+  rawQuads.push(
+    ...makeEntityBoxQuads(
+      [-2, 1, 0],
+      [18, 3, 16],
+      tex,
+      64,
+      32,
+      {
+        down: [2, 12, 22, 28],
+        up: [46, 12, 62, 24],
+        north: wallRim,
+        south: wallRim,
+        east: wallRim,
+        west: wallRim,
+      },
+      atlas
+    )
   );
-  for (const q of rawHull) {
-    quads.push({
-      ...q,
-      verts: q.verts.map(([x, y, z]) => [x - 0.5, y, z - 0.5]) as BakedQuad['verts'],
+  // West end wall (-X: -2..0, Y: 3..11, Z: 0..16)
+  rawQuads.push(
+    ...makeEntityBoxQuads(
+      [-2, 3, 0],
+      [0, 11, 16],
+      tex,
+      64,
+      32,
+      { up: endWallRim, west: outerWall, east: innerWall, north: [2, 2, 4, 10], south: [16, 2, 18, 10] },
+      atlas
+    )
+  );
+  // East end wall (+X: 16..18, Y: 3..11, Z: 0..16)
+  rawQuads.push(
+    ...makeEntityBoxQuads(
+      [16, 3, 0],
+      [18, 11, 16],
+      tex,
+      64,
+      32,
+      { up: endWallRim, east: outerWall, west: innerWall, north: [16, 2, 18, 10], south: [2, 2, 4, 10] },
+      atlas
+    )
+  );
+  // North side wall (-Z: 0..2, X: 0..16, Y: 3..11)
+  rawQuads.push(
+    ...makeEntityBoxQuads(
+      [0, 3, 0],
+      [16, 11, 2],
+      tex,
+      64,
+      32,
+      { up: wallRim, north: outerWall, south: innerWall },
+      atlas
+    )
+  );
+  // South side wall (+Z: 14..16, X: 0..16, Y: 3..11)
+  rawQuads.push(
+    ...makeEntityBoxQuads(
+      [0, 3, 14],
+      [16, 11, 16],
+      tex,
+      64,
+      32,
+      { up: wallRim, south: outerWall, north: innerWall },
+      atlas
+    )
+  );
+
+  // Authentic miniature 0.75x 3D cargo block seated cleanly inside the open minecart tub (X: 2..14, Z: 2..14, Y: 3..15)
+  const addScaledBlock = (
+    fromPx: [number, number, number],
+    toPx: [number, number, number],
+    texKey: string,
+    texW: number,
+    texH: number,
+    uvs: Partial<Record<FaceDir, [number, number, number, number]>>,
+    layer: RenderLayer = 'opaque'
+  ) => {
+    // Map standard 0..16 block coordinates into 0.75x miniature centered in [2..14, 3..15, 2..14]
+    const sc = 0.75;
+    const f: [number, number, number] = [2 + fromPx[0] * sc, 3 + fromPx[1] * sc, 2 + fromPx[2] * sc];
+    const t: [number, number, number] = [2 + toPx[0] * sc, 3 + toPx[1] * sc, 2 + toPx[2] * sc];
+    rawQuads.push(...makeEntityBoxQuads(f, t, texKey, texW, texH, uvs, atlas, 0, 0, [1, 1, 1], layer));
+  };
+
+  if (s === 'hopper_minecart') {
+    // Authentic multi-part 3D Hopper (recessed dark basin + 4 top walls + middle funnel + spout)
+    const full16: [number, number, number, number] = [0, 0, 16, 16];
+    // Lower spout
+    addScaledBlock([6, 0, 6], [10, 4, 10], 'blocks/hopper_outside', 16, 16, {
+      north: [6, 12, 10, 16],
+      south: [6, 12, 10, 16],
+      east: [6, 12, 10, 16],
+      west: [6, 12, 10, 16],
+      down: [6, 6, 10, 10],
+    });
+    // Middle funnel body
+    addScaledBlock([4, 4, 4], [12, 10, 12], 'blocks/hopper_outside', 16, 16, {
+      north: [4, 6, 12, 12],
+      south: [4, 6, 12, 12],
+      east: [4, 6, 12, 12],
+      west: [4, 6, 12, 12],
+      down: [4, 4, 12, 12],
+    });
+    // Basin inner floor (dark hopper_inside!)
+    addScaledBlock([2, 10, 2], [14, 11, 14], 'blocks/hopper_inside', 16, 16, { up: [2, 2, 14, 14] });
+    // 4 upper hopper rim walls
+    addScaledBlock([0, 10, 0], [16, 16, 2], 'blocks/hopper_outside', 16, 16, {
+      north: [0, 0, 16, 6],
+      south: [0, 0, 16, 6],
+      east: [0, 0, 2, 6],
+      west: [0, 0, 2, 6],
+      down: [0, 0, 16, 2],
+    });
+    addScaledBlock([0, 10, 14], [16, 16, 16], 'blocks/hopper_outside', 16, 16, {
+      north: [0, 0, 16, 6],
+      south: [0, 0, 16, 6],
+      east: [0, 0, 2, 6],
+      west: [0, 0, 2, 6],
+      down: [0, 14, 16, 16],
+    });
+    addScaledBlock([0, 10, 2], [2, 16, 14], 'blocks/hopper_outside', 16, 16, {
+      west: [2, 0, 14, 6],
+      east: [2, 0, 14, 6],
+      down: [0, 2, 2, 14],
+    });
+    addScaledBlock([14, 10, 2], [16, 16, 14], 'blocks/hopper_outside', 16, 16, {
+      east: [2, 0, 14, 6],
+      west: [2, 0, 14, 6],
+      down: [14, 2, 16, 14],
+    });
+    // Top rim border with hopper_top cutout texture
+    addScaledBlock([0, 15.9, 0], [16, 16, 16], 'blocks/hopper_top', 16, 16, { up: full16 }, 'cutout');
+  } else if (s === 'chest_minecart') {
+    // Authentic miniature 3D Chest with lid seam and iron clasp latch
+    const cTex = 'entity/chest/normal';
+    addScaledBlock([1, 0, 1], [15, 10, 15], cTex, 64, 64, {
+      up: [14, 19, 28, 33],
+      down: [28, 19, 42, 33],
+      north: [14, 33, 28, 43],
+      east: [0, 33, 14, 43],
+      south: [42, 33, 56, 43],
+      west: [28, 33, 42, 43],
+    });
+    addScaledBlock([1, 10, 1], [15, 14, 15], cTex, 64, 64, {
+      up: [14, 0, 28, 14],
+      down: [28, 0, 42, 14],
+      north: [14, 14, 28, 19],
+      east: [0, 14, 14, 19],
+      south: [42, 14, 56, 19],
+      west: [28, 14, 42, 19],
+    });
+    addScaledBlock([7, 7, 0], [9, 11, 1], cTex, 64, 64, {
+      up: [1, 0, 3, 1],
+      down: [3, 0, 5, 1],
+      north: [1, 1, 3, 5],
+      south: [4, 1, 6, 5],
+      east: [0, 1, 1, 5],
+      west: [3, 1, 4, 5],
+    });
+  } else if (s === 'furnace_minecart') {
+    const f16: [number, number, number, number] = [0, 0, 16, 16];
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/furnace_top', 16, 16, { up: f16, down: f16 });
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/furnace_front_off', 16, 16, { north: f16 });
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/furnace_side', 16, 16, { south: f16, east: f16, west: f16 });
+  } else if (s === 'tnt_minecart') {
+    const f16: [number, number, number, number] = [0, 0, 16, 16];
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/tnt_top', 16, 16, { up: f16 });
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/tnt_bottom', 16, 16, { down: f16 });
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/tnt_side', 16, 16, { north: f16, south: f16, east: f16, west: f16 });
+  } else if (s === 'spawner_minecart') {
+    const f16: [number, number, number, number] = [0, 0, 16, 16];
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/mob_spawner', 16, 16, {
+      up: f16,
+      down: f16,
+      north: f16,
+      south: f16,
+      east: f16,
+      west: f16,
+    }, 'cutout');
+  } else if (s === 'commandblock_minecart') {
+    const f16: [number, number, number, number] = [0, 0, 16, 16];
+    addScaledBlock([0, 0, 0], [16, 16, 16], 'blocks/command_block_side', 16, 16, {
+      up: f16,
+      down: f16,
+      north: f16,
+      south: f16,
+      east: f16,
+      west: f16,
     });
   }
 
-  // Inner cargo block (hopper / chest / tnt / furnace)
-  let cargoTex: string | null = null;
-  if (s === 'hopper_minecart') cargoTex = 'blocks/hopper_outside';
-  else if (s === 'chest_minecart') cargoTex = 'blocks/planks_oak';
-  else if (s === 'tnt_minecart') cargoTex = 'blocks/tnt_side';
-  else if (s === 'furnace_minecart') cargoTex = 'blocks/furnace_front_off';
+  // Center around (0, 0, 0) and apply NBT yaw rotation cleanly
+  const rad = (-yawDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const sn = Math.sin(rad);
+  const rotPt = ([vx, vy, vz]: [number, number, number]): [number, number, number] => {
+    const cx = vx - 0.5;
+    const cz = vz - 0.5;
+    return [cx * c - cz * sn, vy, cx * sn + cz * c];
+  };
+  const rotNorm = ([nx, ny, nz]: [number, number, number]): [number, number, number] => [
+    nx * c - nz * sn,
+    ny,
+    nx * sn + nz * c,
+  ];
 
-  if (cargoTex) {
-    const cargo = makeEntityBoxQuads(
-      [3, 4, 4],
-      [13, 13, 12],
-      cargoTex,
-      16,
-      16,
-      {
-        up: [0, 0, 16, 16],
-        north: [0, 0, 16, 16],
-        south: [0, 0, 16, 16],
-        east: [0, 0, 16, 16],
-        west: [0, 0, 16, 16],
-      },
-      atlas
-    );
-    for (const q of cargo) {
-      quads.push({
-        ...q,
-        verts: q.verts.map(([x, y, z]) => [x - 0.5, y, z - 0.5]) as BakedQuad['verts'],
-      });
-    }
-  }
-  return quads;
+  return rawQuads.map((q) => ({
+    ...q,
+    verts: [rotPt(q.verts[0]), rotPt(q.verts[1]), rotPt(q.verts[2]), rotPt(q.verts[3])],
+    normal: rotNorm(q.normal),
+  }));
 }

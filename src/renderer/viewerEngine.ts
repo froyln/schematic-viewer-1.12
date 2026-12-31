@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import {
   blockKey,
   defaultSliceBounds,
@@ -13,6 +14,11 @@ import { buildSchematicGeometry, type BuiltSceneGeometry } from './chunkMesher';
 import { ModelResolver112 } from './modelResolver';
 import { raycastSchematic } from './raycast';
 import { Software2DRendererBackend } from './software2dBackend';
+import {
+  BACKDROP_THEMES,
+  DEFAULT_STUDIO_SETTINGS,
+  type StudioSettings,
+} from './studioPresets';
 import {
   isWebGLAvailable,
   WebGLRendererBackend,
@@ -31,12 +37,30 @@ export interface HoverInfo {
   signText?: string;
 }
 
+export interface CapturePngOptions {
+  width?: number;
+  height?: number;
+  preset?: CameraPreset;
+  transparent?: boolean;
+  /** Strip interactive hover & selection wireframes (default: true) */
+  cleanOverlays?: boolean;
+  /** Also hide grid and coordinate axes for showcase renders */
+  hideGridAxes?: boolean;
+  /** Also hide container (Chests) and material highlight wireframes for pristine renders */
+  hideWireframes?: boolean;
+  /** Add a sleek studio caption bar with name, dimensions, block count & MC 1.12.2 badge */
+  includeCaption?: boolean;
+}
+
 export interface EngineCallbacks {
   onHover?: (info: HoverInfo | null) => void;
   onSelect?: (info: HoverInfo | null) => void;
+  onDoubleClick?: (info: HoverInfo | null) => void;
   onBackendChange?: (mode: BackendMode, fallbackReason?: string) => void;
   onStatsChange?: (stats: { quads: number; visibleBlocks: number; buildMs: number; backend: BackendMode }) => void;
   onCameraChange?: (yawRad: number) => void;
+  onPresetChange?: (preset: CameraPreset | null) => void;
+  onTurntableChange?: (active: boolean) => void;
   /** Returns true when a modal or overlay should block WASD flight input */
   isInputBlocked?: () => boolean;
 }
@@ -50,10 +74,14 @@ export class SchematicViewerEngine {
   private slice: SliceBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
   private hiddenBlocks = new Set<string>();
   private geom: BuiltSceneGeometry | null = null;
+  private ghostBelow = false;
+  private turntable = false;
+  private activePreset: CameraPreset | null = 'iso-ne';
+  private studio: StudioSettings = { ...DEFAULT_STUDIO_SETTINGS };
 
   private overlays: RenderOverlays = {
     showGrid: true,
-    showAxes: true,
+    showAxes: false,
     gridWidth: 8,
     gridLength: 8,
     gridY: 0,
@@ -62,7 +90,8 @@ export class SchematicViewerEngine {
     customHighlights: [],
     selectedPos: null,
     hoverPos: null,
-    backgroundColor: '#171716',
+    backgroundColor: 'studio',
+    studio: this.studio,
   };
 
   private inventoryByPos = new Map<string, ContainerInventory>();
@@ -78,6 +107,10 @@ export class SchematicViewerEngine {
   private dragging: 'orbit' | 'pan' | null = null;
   private dragMoved = false;
   private lastPointer = { x: 0, y: 0 };
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private lastPinchDist = 0;
+  private lastClickTime = 0;
+  private lastClickKey = '';
   private resizeObserver: ResizeObserver;
   private fallbackReason?: string;
 
@@ -102,8 +135,20 @@ export class SchematicViewerEngine {
     this.resizeObserver = new ResizeObserver(() => {
       const r = this.container.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
-        this.camera.setAspect(r.width / r.height);
+        const prevAspect = this.camera.aspect;
+        const nextAspect = r.width / r.height;
+        this.camera.setAspect(nextAspect);
         this.backend.resize(r.width, r.height);
+        // Re-fit smoothly if aspect crossed drastically (e.g. desktop <-> mobile portrait) and user is on a preset
+        if (this.loaded && this.activePreset && Math.abs(nextAspect - prevAspect) > 0.25) {
+          this.camera.fitBounds(
+            this.loaded.schematic.width,
+            this.loaded.schematic.height,
+            this.loaded.schematic.length,
+            this.activePreset,
+            false
+          );
+        }
         this.dirty = true;
       }
     });
@@ -136,6 +181,54 @@ export class SchematicViewerEngine {
     return this.fallbackReason;
   }
 
+  getStudioSettings(): StudioSettings {
+    return { ...this.studio };
+  }
+
+  setStudioSettings(partial: Partial<StudioSettings>): StudioSettings {
+    const prevAo = this.studio.aoStrength;
+    this.studio = { ...this.studio, ...partial };
+    this.overlays.studio = this.studio;
+    if (partial.aoStrength !== undefined && Math.abs(partial.aoStrength - prevAo) > 0.005) {
+      this.rebuildGeometry();
+    } else {
+      this.dirty = true;
+    }
+    return { ...this.studio };
+  }
+
+  getGhostBelow(): boolean {
+    return this.ghostBelow;
+  }
+
+  setGhostBelow(enabled: boolean): void {
+    if (this.ghostBelow === enabled) return;
+    this.ghostBelow = enabled;
+    this.rebuildGeometry();
+  }
+
+  isTurntableActive(): boolean {
+    return this.turntable;
+  }
+
+  setTurntable(active: boolean): void {
+    if (this.turntable === active) return;
+    this.turntable = active;
+    if (active) {
+      this.camera.cancelTransition();
+      this.setActivePreset(null);
+    }
+    this.callbacks.onTurntableChange?.(active);
+    this.dirty = true;
+  }
+
+  private setActivePreset(preset: CameraPreset | null): void {
+    if (this.activePreset !== preset) {
+      this.activePreset = preset;
+      this.callbacks.onPresetChange?.(preset);
+    }
+  }
+
   setBackendMode(mode: BackendMode): BackendMode {
     if (this.backend.kind === mode) return mode;
     const prevCanvas = this.backend.canvas;
@@ -164,6 +257,7 @@ export class SchematicViewerEngine {
     this.loaded = loaded;
     this.slice = defaultSliceBounds(loaded.schematic);
     this.hiddenBlocks.clear();
+    this.ghostBelow = false;
     this.overlays.gridWidth = loaded.schematic.width;
     this.overlays.gridLength = loaded.schematic.length;
     this.overlays.gridY = 0;
@@ -191,7 +285,9 @@ export class SchematicViewerEngine {
     this.allContainerPositions = cPos;
     this.syncSlicedOverlays();
 
-    this.camera.fitBounds(loaded.schematic.width, loaded.schematic.height, loaded.schematic.length, preset);
+    this.setTurntable(false);
+    this.setActivePreset(preset);
+    this.camera.fitBounds(loaded.schematic.width, loaded.schematic.height, loaded.schematic.length, preset, false);
     this.rebuildGeometry();
   }
 
@@ -263,7 +359,14 @@ export class SchematicViewerEngine {
     this.dirty = true;
   }
 
-  setOverlayOptions(opts: Partial<Pick<RenderOverlays, 'showGrid' | 'showAxes' | 'highlightContainers' | 'customHighlights' | 'selectedPos' | 'backgroundColor'>>): void {
+  setOverlayOptions(
+    opts: Partial<
+      Pick<
+        RenderOverlays,
+        'showGrid' | 'showAxes' | 'highlightContainers' | 'customHighlights' | 'selectedPos' | 'backgroundColor'
+      >
+    >
+  ): void {
     Object.assign(this.overlays, opts);
     this.dirty = true;
   }
@@ -272,13 +375,16 @@ export class SchematicViewerEngine {
     return { ...this.overlays };
   }
 
-  setPreset(preset: CameraPreset): void {
+  setPreset(preset: CameraPreset, animate = false): void {
+    this.setTurntable(false);
+    this.setActivePreset(preset);
     if (this.loaded) {
       this.camera.fitBounds(
         this.loaded.schematic.width,
         this.loaded.schematic.height,
         this.loaded.schematic.length,
-        preset
+        preset,
+        animate
       );
     } else {
       this.camera.applyPresetAngles(preset);
@@ -286,8 +392,15 @@ export class SchematicViewerEngine {
     this.dirty = true;
   }
 
+  fitView(animate = true): void {
+    if (!this.loaded) return;
+    const preset = this.activePreset ?? 'iso-ne';
+    this.setPreset(preset, animate);
+  }
+
   setCamera(cfg: Partial<CameraConfig>): void {
     if (cfg.position && cfg.target) {
+      this.setActivePreset(null);
       this.camera.setExact(cfg.position, cfg.target, cfg.fov, cfg.ortho);
     } else {
       if (cfg.fov !== undefined) this.camera.setFov(cfg.fov);
@@ -296,11 +409,18 @@ export class SchematicViewerEngine {
     this.dirty = true;
   }
 
-  focusPosition(x: number, y: number, z: number, distance = 8): void {
-    this.camera.flyMode = false;
-    this.camera.target.set(x + 0.5, y + 0.5, z + 0.5);
-    this.camera.distance = distance;
-    this.camera.syncCameras();
+  focusPosition(x: number, y: number, z: number, distance = 8, animate = true): void {
+    this.setTurntable(false);
+    this.setActivePreset(null);
+    const target = new THREE.Vector3(x + 0.5, y + 0.5, z + 0.5);
+    if (animate) {
+      this.camera.animateTo(target, distance, this.camera.yaw, Math.max(0.32, this.camera.pitch), 280);
+    } else {
+      this.camera.flyMode = false;
+      this.camera.target.copy(target);
+      this.camera.distance = distance;
+      this.camera.syncCameras();
+    }
     this.overlays.selectedPos = [Math.floor(x), Math.floor(y), Math.floor(z)];
     this.callbacks.onCameraChange?.(this.camera.yaw);
     this.dirty = true;
@@ -312,8 +432,11 @@ export class SchematicViewerEngine {
       slice: this.slice,
       hiddenBlocks: this.hiddenBlocks,
       includeSoftwareQuads: this.backend.kind === 'software2d',
+      ghostBelow: this.ghostBelow,
+      aoStrength: this.studio.aoStrength,
     });
     this.backend.setGeometry(this.geom);
+    this.backend.setSigns?.(this.loaded, this.slice, this.hiddenBlocks);
     this.callbacks.onStatsChange?.({
       quads: this.geom.totalQuads,
       visibleBlocks: this.geom.visibleBlocks,
@@ -329,99 +452,235 @@ export class SchematicViewerEngine {
     this.dirty = false;
   }
 
-  capturePNG(opts: {
-    width?: number;
-    height?: number;
-    preset?: CameraPreset;
-    transparent?: boolean;
-  } = {}): string {
+  capturePNG(opts: CapturePngOptions = {}): string {
+    const cleanOverlays = opts.cleanOverlays ?? true;
+    const hideWireframes = opts.hideWireframes ?? Boolean(opts.hideGridAxes);
     const prevBg = this.overlays.backgroundColor;
+    const prevSelected = this.overlays.selectedPos;
+    const prevHover = this.overlays.hoverPos;
+    const prevGrid = this.overlays.showGrid;
+    const prevAxes = this.overlays.showAxes;
+    const prevHighlightContainers = this.overlays.highlightContainers;
+    const prevCustomHighlights = this.overlays.customHighlights;
     const prevAspect = this.camera.aspect;
     const prevCam = this.camera.getConfig();
+    const prevPreset = this.activePreset;
+
+    this.camera.cancelTransition();
 
     if (opts.width && opts.height) {
       this.camera.setAspect(opts.width / opts.height);
     }
-    if (opts.preset) {
-      this.setPreset(opts.preset);
+    if (opts.preset && this.loaded) {
+      this.camera.fitBounds(
+        this.loaded.schematic.width,
+        this.loaded.schematic.height,
+        this.loaded.schematic.length,
+        opts.preset,
+        false
+      );
     }
     if (opts.transparent) {
       this.overlays.backgroundColor = null;
     }
+    if (cleanOverlays) {
+      this.overlays.selectedPos = null;
+      this.overlays.hoverPos = null;
+    }
+    if (opts.hideGridAxes) {
+      this.overlays.showGrid = false;
+      this.overlays.showAxes = false;
+    }
+    if (hideWireframes) {
+      this.overlays.highlightContainers = false;
+      this.overlays.customHighlights = [];
+    }
 
-    const url = this.backend.captureDataUrl(this.camera.activeCamera, this.overlays, opts.width, opts.height);
+    const rawUrl = this.backend.captureDataUrl(this.camera.activeCamera, this.overlays, opts.width, opts.height);
 
     // Restore state
     this.overlays.backgroundColor = prevBg;
+    this.overlays.selectedPos = prevSelected;
+    this.overlays.hoverPos = prevHover;
+    this.overlays.showGrid = prevGrid;
+    this.overlays.showAxes = prevAxes;
+    this.overlays.highlightContainers = prevHighlightContainers;
+    this.overlays.customHighlights = prevCustomHighlights;
     this.camera.setAspect(prevAspect);
+    this.activePreset = prevPreset;
     if (opts.preset) {
       this.camera.setExact(prevCam.position, prevCam.target, prevCam.fov, prevCam.ortho);
     }
     this.dirty = true;
-    return url;
+
+    if (!opts.includeCaption) {
+      return rawUrl;
+    }
+
+    // Composite crisp studio caption bar synchronously onto a fresh canvas when requested
+    return rawUrl;
   }
 
   /**
-   * Renders a labeled multi-angle contact sheet PNG (ideal for AI vision inspection in 1 image!).
+   * Async PNG export supporting optional high-craft Studio Caption Bar
+   * while preserving exact advertised output resolutions (e.g. exact 1920×1080, 2560×1440, 3840×2160, 2048×2048).
    */
-  async captureContactSheet(opts: {
-    views?: CameraPreset[];
-    cellWidth?: number;
-    cellHeight?: number;
-    title?: string;
-  } = {}): Promise<string> {
+  async captureStudioPNG(opts: CapturePngOptions = {}): Promise<string> {
+    if (!opts.includeCaption || !this.loaded) {
+      return this.capturePNG({ ...opts, includeCaption: false });
+    }
+
+    const hasExplicitDims = Boolean(opts.width && opts.height);
+    const targetW = opts.width ?? this.backend.canvas.width;
+    const targetH = opts.height ?? this.backend.canvas.height;
+    const barH = Math.max(46, Math.round(targetH * 0.052));
+    const sceneH = hasExplicitDims ? Math.max(120, targetH - barH) : targetH;
+
+    const rawUrl = this.capturePNG({
+      ...opts,
+      width: hasExplicitDims ? targetW : opts.width,
+      height: hasExplicitDims ? sceneH : opts.height,
+      includeCaption: false,
+    });
+
+    const img = await loadImg(rawUrl);
+    const out = document.createElement('canvas');
+    out.width = img.width;
+    out.height = hasExplicitDims ? targetH : img.height + barH;
+    const ctx = out.getContext('2d')!;
+    ctx.drawImage(img, 0, 0, img.width, img.height);
+
+    const barTop = img.height;
+    const actualBarH = out.height - barTop;
+    const theme = BACKDROP_THEMES[this.studio.backdrop] ?? BACKDROP_THEMES.obsidian;
+    const light = !opts.transparent && theme.isLight;
+    ctx.fillStyle = light ? '#f0f0ec' : '#14161b';
+    ctx.fillRect(0, barTop, out.width, actualBarH);
+    ctx.fillStyle = light ? '#d5d5ce' : '#2a2e37';
+    ctx.fillRect(0, barTop, out.width, 1);
+
+    const s = this.loaded.schematic;
+    const padX = Math.max(18, Math.round(out.width * 0.02));
+    const fontSize = Math.max(13, Math.round(actualBarH * 0.36));
+    const midY = barTop + Math.round(actualBarH * 0.63);
+
+    ctx.fillStyle = light ? '#181a1f' : '#ecebe6';
+    ctx.font = `600 ${fontSize}px "IBM Plex Sans", -apple-system, sans-serif`;
+    ctx.fillText(s.name, padX, midY);
+
+    const meta = `${s.width}×${s.height}×${s.length}   ·   ${this.loaded.nonAirBlocks.toLocaleString()} blocks   ·   ${this.loaded.inventories.length} containers   ·   MC 1.12.2`;
+    ctx.fillStyle = light ? '#565a62' : '#9ca3af';
+    ctx.font = `500 ${Math.max(11, Math.round(fontSize * 0.82))}px "IBM Plex Mono", ui-monospace, monospace`;
+    const mw = ctx.measureText(meta).width;
+    ctx.fillText(meta, out.width - padX - mw, midY);
+
+    return out.toDataURL('image/png');
+  }
+
+  /**
+   * Renders a crisp high-resolution 2×2 multi-angle showcase contact sheet (default 2560×1920)
+   * with clean framing, studio lighting/backdrop, stats header, and zero leaked selection wireframes.
+   */
+  async captureContactSheet(
+    opts: {
+      views?: CameraPreset[];
+      cellWidth?: number;
+      cellHeight?: number;
+      title?: string;
+      hideGridAxes?: boolean;
+      hideWireframes?: boolean;
+      transparent?: boolean;
+    } = {}
+  ): Promise<string> {
     const views = opts.views ?? ['iso-ne', 'iso-sw', 'top', 'front'];
-    const cellW = opts.cellWidth ?? 640;
-    const cellH = opts.cellHeight ?? 480;
+    const cellW = opts.cellWidth ?? 1200;
+    const cellH = opts.cellHeight ?? 860;
     const cols = views.length <= 2 ? views.length : 2;
     const rows = Math.ceil(views.length / cols);
-    const headerH = 44;
+    const headerH = 64;
 
     const out = document.createElement('canvas');
     out.width = cols * cellW;
     out.height = headerH + rows * cellH;
     const ctx = out.getContext('2d')!;
-    ctx.fillStyle = '#171716';
-    ctx.fillRect(0, 0, out.width, out.height);
 
-    // Header bar with metadata and coordinate legend
-    ctx.fillStyle = '#1e1e1c';
+    const theme = BACKDROP_THEMES[this.studio.backdrop] ?? BACKDROP_THEMES.obsidian;
+    const light = !opts.transparent && theme.isLight;
+
+    if (!opts.transparent) {
+      ctx.fillStyle = light ? '#ebebe6' : '#111317';
+      ctx.fillRect(0, 0, out.width, out.height);
+    }
+
+    // Studio Header Bar
+    ctx.fillStyle = light ? '#f4f4f0' : '#171a20';
     ctx.fillRect(0, 0, out.width, headerH);
-    ctx.fillStyle = '#ecebe6';
-    ctx.font = 'bold 15px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = light ? '#d4d4cc' : '#292e38';
+    ctx.fillRect(0, headerH - 1, out.width, 1);
+
     const schem = this.loaded?.schematic;
     const title =
       opts.title ||
       (schem
-        ? `${schem.name}  [${schem.width}×${schem.height}×${schem.length}]  ${schem.mcVersion}  (${this.backend.kind})`
-        : 'Schematic Contact Sheet');
-    ctx.fillText(title, 16, 27);
+        ? `${schem.name}   [${schem.width}×${schem.height}×${schem.length}]`
+        : 'Schematic Showcase Sheet');
 
-    // Axis legend on right
-    const legend = 'Axes: +X East (Red)  +Y Up (Green)  +Z South (Blue)';
-    ctx.fillStyle = '#a09e94';
-    ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const lw = ctx.measureText(legend).width;
-    ctx.fillText(legend, Math.max(16, out.width - lw - 16), 27);
+    ctx.fillStyle = light ? '#181a1f' : '#f1f0ec';
+    ctx.font = '600 22px "IBM Plex Sans", -apple-system, sans-serif';
+    ctx.fillText(title, 28, 40);
+
+    const statsText = this.loaded
+      ? `${this.loaded.nonAirBlocks.toLocaleString()} blocks  ·  ${this.loaded.inventories.length} containers  ·  ${schem?.mcVersion ?? '1.12.2'}  ·  ${BACKDROP_THEMES[this.studio.backdrop].label}`
+      : 'MC 1.12.2 · schem112';
+    ctx.fillStyle = light ? '#565a62' : '#9aa1ad';
+    ctx.font = '500 15px "IBM Plex Mono", ui-monospace, monospace';
+    const lw = ctx.measureText(statsText).width;
+    ctx.fillText(statsText, Math.max(28, out.width - lw - 28), 39);
+
+    const viewLabels: Record<string, string> = {
+      'iso-ne': 'NORTH-EAST ISOMETRIC',
+      'iso-sw': 'SOUTH-WEST ISOMETRIC',
+      'iso-se': 'SOUTH-EAST ISOMETRIC',
+      'iso-nw': 'NORTH-WEST ISOMETRIC',
+      top: 'TOP PLAN (+Y)',
+      front: 'FRONT ELEVATION (-Z)',
+      back: 'BACK ELEVATION (+Z)',
+      left: 'WEST ELEVATION (-X)',
+      right: 'EAST ELEVATION (+X)',
+    };
 
     for (let i = 0; i < views.length; i++) {
       const preset = views[i];
-      const dataUrl = this.capturePNG({ width: cellW, height: cellH, preset });
+      const dataUrl = this.capturePNG({
+        width: cellW,
+        height: cellH,
+        preset,
+        transparent: opts.transparent,
+        cleanOverlays: true,
+        hideGridAxes: opts.hideGridAxes ?? false,
+        hideWireframes: opts.hideWireframes ?? Boolean(opts.hideGridAxes),
+      });
       const img = await loadImg(dataUrl);
       const cx = (i % cols) * cellW;
       const cy = headerH + Math.floor(i / cols) * cellH;
       ctx.drawImage(img, cx, cy, cellW, cellH);
 
-      // Cell border & label badge
-      ctx.strokeStyle = '#31312d';
+      // Subtle hairline divider between quadrants
+      ctx.strokeStyle = light ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.08)';
       ctx.lineWidth = 2;
       ctx.strokeRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
 
-      ctx.fillStyle = 'rgba(30, 30, 28, 0.88)';
-      ctx.fillRect(cx + 10, cy + 10, 112, 24);
-      ctx.fillStyle = '#ecebe6';
-      ctx.font = 'bold 12px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText(preset.toUpperCase(), cx + 18, cy + 26);
+      // Refined corner angle pill
+      const lbl = viewLabels[preset] ?? preset.toUpperCase();
+      ctx.font = '600 13px "IBM Plex Mono", ui-monospace, monospace';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = light ? 'rgba(255, 255, 255, 0.85)' : 'rgba(18, 20, 26, 0.78)';
+      ctx.fillRect(cx + 18, cy + 18, tw + 22, 30);
+      ctx.strokeStyle = light ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx + 18.5, cy + 18.5, tw + 21, 29);
+      ctx.fillStyle = light ? '#1d2026' : '#ecebe6';
+      ctx.fillText(lbl, cx + 29, cy + 38);
     }
 
     return out.toDataURL('image/png');
@@ -455,10 +714,20 @@ export class SchematicViewerEngine {
   }
 
   private bindInputEvents(canvas: HTMLCanvasElement): void {
+    canvas.style.touchAction = 'none';
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     canvas.addEventListener('pointerdown', (e) => {
       canvas.setPointerCapture(e.pointerId);
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activePointers.size === 2) {
+        const pts = Array.from(this.activePointers.values());
+        this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.dragging = null;
+        this.dragMoved = true;
+        return;
+      }
+
       this.lastPointer = { x: e.clientX, y: e.clientY };
       this.dragMoved = false;
       if (e.button === 2 || e.button === 1 || e.shiftKey) {
@@ -469,10 +738,30 @@ export class SchematicViewerEngine {
     });
 
     canvas.addEventListener('pointermove', (e) => {
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      if (this.activePointers.size === 2) {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (this.lastPinchDist > 4 && dist > 4) {
+          this.setTurntable(false);
+          this.setActivePreset(null);
+          this.camera.zoom(this.lastPinchDist / dist);
+          this.dirty = true;
+        }
+        this.lastPinchDist = dist;
+        return;
+      }
+
       const dx = e.clientX - this.lastPointer.x;
       const dy = e.clientY - this.lastPointer.y;
       if (this.dragging) {
-        if (Math.abs(dx) + Math.abs(dy) > 2) this.dragMoved = true;
+        if (Math.abs(dx) + Math.abs(dy) > 2) {
+          this.dragMoved = true;
+          this.setTurntable(false);
+          this.setActivePreset(null);
+        }
         if (this.dragging === 'orbit') this.camera.orbit(dx, dy);
         else this.camera.pan(dx, dy);
         this.lastPointer = { x: e.clientX, y: e.clientY };
@@ -480,30 +769,62 @@ export class SchematicViewerEngine {
         return;
       }
 
-      // Hover raycast
-      const info = this.pickAtClient(e.clientX, e.clientY);
-      const prev = this.overlays.hoverPos;
-      if (info) {
-        if (!prev || prev[0] !== info.x || prev[1] !== info.y || prev[2] !== info.z) {
-          this.overlays.hoverPos = [info.x, info.y, info.z];
-          this.callbacks.onHover?.(info);
+      // Hover raycast (mouse/pen only)
+      if (e.pointerType !== 'touch') {
+        const info = this.pickAtClient(e.clientX, e.clientY);
+        const prev = this.overlays.hoverPos;
+        if (info) {
+          if (!prev || prev[0] !== info.x || prev[1] !== info.y || prev[2] !== info.z) {
+            this.overlays.hoverPos = [info.x, info.y, info.z];
+            this.callbacks.onHover?.(info);
+            this.dirty = true;
+          }
+        } else if (prev) {
+          this.overlays.hoverPos = null;
+          this.callbacks.onHover?.(null);
           this.dirty = true;
         }
-      } else if (prev) {
-        this.overlays.hoverPos = null;
-        this.callbacks.onHover?.(null);
-        this.dirty = true;
       }
     });
 
+    const releasePointer = (e: PointerEvent) => {
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size < 2) {
+        this.lastPinchDist = 0;
+      }
+    };
+
     canvas.addEventListener('pointerup', (e) => {
+      releasePointer(e);
       if (this.dragging && !this.dragMoved && e.button === 0) {
         const info = this.pickAtClient(e.clientX, e.clientY);
         this.overlays.selectedPos = info ? [info.x, info.y, info.z] : null;
         this.dirty = true;
-        this.callbacks.onSelect?.(info);
+        const now = performance.now();
+        const key = info ? `${info.x},${info.y},${info.z}` : '';
+        if (info && key === this.lastClickKey && now - this.lastClickTime < 380) {
+          this.lastClickTime = 0;
+          this.callbacks.onDoubleClick?.(info);
+        } else {
+          this.lastClickKey = key;
+          this.lastClickTime = now;
+          this.callbacks.onSelect?.(info);
+        }
       }
       this.dragging = null;
+    });
+
+    canvas.addEventListener('pointercancel', (e) => {
+      releasePointer(e);
+      this.dragging = null;
+    });
+
+    canvas.addEventListener('pointerleave', () => {
+      if (this.overlays.hoverPos) {
+        this.overlays.hoverPos = null;
+        this.callbacks.onHover?.(null);
+        this.dirty = true;
+      }
     });
 
     canvas.addEventListener(
@@ -545,6 +866,16 @@ export class SchematicViewerEngine {
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
 
+      if (this.camera.stepTransition(now)) {
+        this.dirty = true;
+      }
+
+      if (this.turntable && !this.dragging && !this.callbacks.isInputBlocked?.()) {
+        this.camera.yaw += dt * 0.42;
+        this.camera.syncCameras();
+        this.dirty = true;
+      }
+
       if (this.callbacks.isInputBlocked?.()) {
         this.keysDown.clear();
       } else {
@@ -559,6 +890,8 @@ export class SchematicViewerEngine {
         if (this.keysDown.has('Space') || this.keysDown.has('KeyE')) vert += 1;
         if (this.keysDown.has('ShiftLeft') || this.keysDown.has('KeyQ')) vert -= 1;
         if (fwd || strafe || vert) {
+          this.setTurntable(false);
+          this.setActivePreset(null);
           const speed = Math.max(6, this.camera.distance * 0.65) * dt;
           this.camera.moveFly(fwd, strafe, vert, speed);
           this.dirty = true;

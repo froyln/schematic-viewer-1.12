@@ -83,7 +83,8 @@ export class InventoryModalController {
     ];
     this.backdrop.classList.remove('hidden');
     this.renderCurrent();
-    this.closeBtn.focus();
+    // Focus modal dialog container itself (tabindex=-1) so Esc/keyboard works without flashing a focus ring on the × button
+    document.getElementById('inv-modal-window')?.focus({ preventScroll: true });
   }
 
   private popFrame(): void {

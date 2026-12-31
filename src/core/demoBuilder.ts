@@ -472,3 +472,242 @@ export function buildDemo112LitematicBytes(): Uint8Array {
     true
   );
 }
+
+/**
+ * Generates an architectural Minecraft 1.12.2 .schematic showcase:
+ * "Lantern Watchtower & Portal Shrine" (11x13x11) featuring stone brick masonry,
+ * spruce timber framing, glowing sea lanterns & lit redstone lamps, obsidian portal arch
+ * with stained glass, stair roofs, cobblestone walls, armory chest, and brewing station.
+ */
+export function buildDemo112WatchtowerBytes(): Uint8Array {
+  const W = 11;
+  const H = 13;
+  const L = 11;
+  const vol = W * H * L;
+  const blocks = new Uint8Array(vol);
+  const data = new Uint8Array(vol);
+
+  const set = (x: number, y: number, z: number, id: number, meta = 0) => {
+    if (x < 0 || x >= W || y < 0 || y >= H || z < 0 || z >= L) return;
+    const idx = (y * L + z) * W + x;
+    blocks[idx] = id;
+    data[idx] = meta;
+  };
+
+  // Courtyard stone plinth + grass lawn + stone brick path
+  for (let z = 0; z < L; z++) {
+    for (let x = 0; x < W; x++) {
+      const border = x === 0 || x === W - 1 || z === 0 || z === L - 1;
+      const centerPath = (x >= 4 && x <= 6) || (z >= 4 && z <= 6);
+      if (border) {
+        set(x, 0, z, 98, (x + z) % 3 === 0 ? 1 : 0); // stone brick / mossy
+      } else if (centerPath) {
+        set(x, 0, z, 98, (x + z) % 4 === 0 ? 2 : 0); // stone brick / cracked
+      } else {
+        set(x, 0, z, 2, 0); // grass
+      }
+    }
+  }
+
+  // Corner garden lanterns & bushes
+  for (const [cx, cz] of [[1, 1], [9, 1], [1, 9], [9, 9]]) {
+    set(cx, 1, cz, 139, 0); // cobblestone wall post
+    set(cx, 2, cz, 169, 0); // sea lantern
+    set(cx, 3, cz, 44, 5);  // stone brick slab cap
+  }
+  // Foliage accents
+  set(2, 1, 1, 18, 1); set(1, 1, 2, 18, 1); // spruce leaves
+  set(8, 1, 1, 18, 1); set(9, 1, 2, 18, 1);
+  set(2, 1, 9, 18, 1); set(1, 1, 8, 18, 1);
+  set(8, 1, 9, 18, 1); set(9, 1, 8, 18, 1);
+
+  // Main Tower base (x=3..7, z=3..7, y=1..8)
+  for (let y = 1; y <= 8; y++) {
+    for (let z = 3; z <= 7; z++) {
+      for (let x = 3; x <= 7; x++) {
+        const onX = x === 3 || x === 7;
+        const onZ = z === 3 || z === 7;
+        if (!onX && !onZ) continue;
+        if (onX && onZ) {
+          // Spruce log corner pillars
+          set(x, y, z, 17, 1);
+        } else if (y === 1) {
+          // Chiseled / regular stone brick base, open front doorway on north (z=3, x=5)
+          if (z === 3 && x === 5) continue;
+          set(x, y, z, 98, (x + z) % 2 === 0 ? 0 : 1);
+        } else if (y === 2 && z === 3 && x === 5) {
+          // Front archway opening
+          continue;
+        } else if (y === 4 || y === 8) {
+          // Horizontal spruce beam belt
+          set(x, y, z, 5, 1); // spruce planks
+        } else if ((y === 5 || y === 6) && (x === 5 || z === 5)) {
+          // Stained glass lancet windows (magenta/purple)
+          set(x, y, z, 95, y === 5 ? 10 : 2);
+        } else {
+          set(x, y, z, 98, (x + y + z) % 5 === 0 ? 2 : 0);
+        }
+      }
+    }
+  }
+
+  // Interior floor at y=4 + glowing core lanterns
+  for (let z = 4; z <= 6; z++) {
+    for (let x = 4; x <= 6; x++) {
+      set(x, 4, z, 5, 1); // spruce planks upper floor
+    }
+  }
+  set(5, 1, 5, 169, 0); // ground floor floor-inlay sea lantern? Put at y=0 center!
+  set(5, 0, 5, 169, 0);
+  set(5, 1, 5, 0, 0);
+
+  // Obsidian Portal Archway on the rear exterior face (z=7, y=1..5)
+  for (let y = 1; y <= 5; y++) {
+    set(4, y, 7, 49, 0); // obsidian
+    set(6, y, 7, 49, 0);
+  }
+  set(5, 1, 7, 49, 0);
+  set(5, 5, 7, 49, 0);
+  for (let y = 2; y <= 4; y++) {
+    set(5, y, 7, 95, 10); // purple stained glass portal glow
+  }
+
+  // Interior Armory Chest, Brewing Stand, Anvil & Enchanting Table
+  set(4, 1, 6, 54, 2);  // chest facing north
+  set(6, 1, 6, 117, 7); // brewing stand
+  set(4, 1, 4, 116, 0); // enchanting table
+  set(6, 1, 4, 145, 0); // anvil
+  set(4, 2, 2, 68, 2);  // wall sign facing north on z=3 pillar
+
+  // Cantilevered Balcony & Battlements (y=8..9)
+  for (let z = 2; z <= 8; z++) {
+    for (let x = 2; x <= 8; x++) {
+      const outer = x === 2 || x === 8 || z === 2 || z === 8;
+      if (!outer) continue;
+      set(x, 8, z, 44, 13); // upper stone brick slab overhang
+      const crenel = (x + z) % 2 === 0;
+      if (crenel) {
+        set(x, 9, z, 98, 0);
+      } else {
+        set(x, 9, z, 85, 0); // oak fence railing
+      }
+    }
+  }
+
+  // Lantern Spire Roof (y=9..12)
+  for (let z = 3; z <= 7; z++) {
+    for (let x = 3; x <= 7; x++) {
+      const edge = x === 3 || x === 7 || z === 3 || z === 7;
+      if (edge) {
+        // Stairs sloping inward
+        if (z === 3) set(x, 9, z, 134, 2);      // spruce stairs facing south
+        else if (z === 7) set(x, 9, z, 134, 3); // spruce stairs facing north
+        else if (x === 3) set(x, 9, z, 134, 0); // spruce stairs facing east
+        else set(x, 9, z, 134, 1);              // spruce stairs facing west
+      } else {
+        set(x, 9, z, 5, 1);
+      }
+    }
+  }
+
+  // Beacon Lantern Chamber (y=10..11)
+  set(4, 10, 4, 139, 0); set(6, 10, 4, 139, 0);
+  set(4, 10, 6, 139, 0); set(6, 10, 6, 139, 0);
+  set(5, 10, 5, 124, 0); // lit redstone lamp core!
+  set(5, 11, 5, 169, 0); // sea lantern crown!
+  set(5, 10, 4, 95, 1); set(5, 10, 6, 95, 1); // orange stained glass lantern panes
+  set(4, 10, 5, 95, 1); set(6, 10, 5, 95, 1);
+
+  // Spire cap (y=11..12)
+  for (let z = 4; z <= 6; z++) {
+    for (let x = 4; x <= 6; x++) {
+      if (x === 5 && z === 5) continue;
+      set(x, 11, z, 44, 5); // stone brick slab
+    }
+  }
+  set(5, 12, 5, 139, 0); // spire tip
+
+  const itemTag = (slot: number, id: string, count: number, damage = 0, extra: Record<string, TypedNbtTag> = {}) =>
+    nbt.compound({
+      Slot: nbt.byte(slot),
+      id: nbt.string(id),
+      Count: nbt.byte(count),
+      Damage: nbt.short(damage),
+      ...extra,
+    });
+
+  const tileEntities: TypedNbtTag[] = [
+    nbt.compound({
+      id: nbt.string('minecraft:chest'),
+      x: nbt.int(4),
+      y: nbt.int(1),
+      z: nbt.int(6),
+      CustomName: nbt.string('Watchtower Armory'),
+      Items: nbt.list(TAG_COMPOUND, [
+        itemTag(0, 'minecraft:diamond_sword', 1, 0, {
+          tag: nbt.compound({
+            display: nbt.compound({ Name: nbt.string('Obsidian Edge') }),
+            ench: nbt.list(TAG_COMPOUND, [
+              nbt.compound({ id: nbt.short(16), lvl: nbt.short(5) }),
+              nbt.compound({ id: nbt.short(20), lvl: nbt.short(2) }),
+              nbt.compound({ id: nbt.short(70), lvl: nbt.short(1) }),
+            ]),
+          }),
+        }),
+        itemTag(1, 'minecraft:bow', 1, 0, {
+          tag: nbt.compound({
+            ench: nbt.list(TAG_COMPOUND, [
+              nbt.compound({ id: nbt.short(48), lvl: nbt.short(5) }),
+              nbt.compound({ id: nbt.short(51), lvl: nbt.short(1) }),
+            ]),
+          }),
+        }),
+        itemTag(2, 'minecraft:arrow', 64),
+        itemTag(3, 'minecraft:golden_apple', 16),
+        itemTag(4, 'minecraft:ender_pearl', 16),
+        itemTag(9, 'minecraft:torch', 64),
+        itemTag(10, 'minecraft:sea_lantern', 32),
+      ]),
+    }),
+    nbt.compound({
+      id: nbt.string('minecraft:brewing_stand'),
+      x: nbt.int(6),
+      y: nbt.int(1),
+      z: nbt.int(6),
+      CustomName: nbt.string('Tower Alchemy'),
+      Items: nbt.list(TAG_COMPOUND, [
+        itemTag(0, 'minecraft:potion', 1, 0, { tag: nbt.compound({ Potion: nbt.string('minecraft:strong_healing') }) }),
+        itemTag(1, 'minecraft:potion', 1, 0, { tag: nbt.compound({ Potion: nbt.string('minecraft:long_fire_resistance') }) }),
+        itemTag(2, 'minecraft:potion', 1, 0, { tag: nbt.compound({ Potion: nbt.string('minecraft:strong_swiftness') }) }),
+        itemTag(3, 'minecraft:nether_wart', 32),
+        itemTag(4, 'minecraft:blaze_powder', 16),
+      ]),
+    }),
+    nbt.compound({
+      id: nbt.string('minecraft:sign'),
+      x: nbt.int(4),
+      y: nbt.int(2),
+      z: nbt.int(2),
+      Text1: nbt.string('Lantern Spire'),
+      Text2: nbt.string('1.12.2 Showcase'),
+      Text3: nbt.string('Armory & Portal'),
+      Text4: nbt.string('Try Golden Hour!'),
+    }),
+  ];
+
+  return writeNbt(
+    'Schematic',
+    {
+      Width: nbt.short(W),
+      Height: nbt.short(H),
+      Length: nbt.short(L),
+      Materials: nbt.string('Alpha'),
+      Author: nbt.string('schematic-viewer-1.12'),
+      Blocks: nbt.byteArray(blocks),
+      Data: nbt.byteArray(data),
+      TileEntities: nbt.list(TAG_COMPOUND, tileEntities),
+      Entities: nbt.list(TAG_COMPOUND, []),
+    },
+    true
+  );
+}

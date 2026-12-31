@@ -3,11 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>schem112 — Minecraft 1.12.2 Schematic &amp; Litematic Viewer</title>
+    <title>schem112 — Minecraft 1.12.2 Schematic Render Studio &amp; Viewer</title>
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23171716'/%3E%3Cpolygon points='16,4 28,10.5 16,17 4,10.5' fill='%23d93829'/%3E%3Cpolygon points='4,10.5 16,17 16,28 4,21.5' fill='%2344443e'/%3E%3Cpolygon points='28,10.5 16,17 16,28 28,21.5' fill='%232d2d29'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2313151a'/%3E%3Cpolygon points='16,4 28,10.5 16,17 4,10.5' fill='%2334b374'/%3E%3Cpolygon points='4,10.5 16,17 16,28 4,21.5' fill='%23236d4b'/%3E%3Cpolygon points='28,10.5 16,17 16,28 28,21.5' fill='%23184b34'/%3E%3C/svg%3E"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,29 +21,33 @@
     <div id="app" class="app-shell">
       <header class="topbar" id="topbar">
         <div class="topbar-left">
-          <span class="wordmark">schem112</span>
+          <div class="brand">
+            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="12,2 22,7.5 12,13 2,7.5" fill="#37b374" />
+              <polygon points="2,7.5 12,13 12,22 2,16.5" fill="#226e4b" />
+              <polygon points="22,7.5 12,13 12,22 22,16.5" fill="#174933" />
+              <polyline points="12,2 22,7.5 22,16.5 12,22 2,16.5 2,7.5 12,2" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.9" />
+            </svg>
+            <span class="wordmark">schem112</span>
+          </div>
           <span class="v-rule"></span>
 
-          <button id="btn-open-file" class="ctrl-btn ctrl-primary" type="button">Open file</button>
-          <input id="file-input" type="file" accept=".schematic,.litematic,.schem" class="sr-only" tabindex="-1" />
+          <button id="btn-open-file" class="ctrl-btn ctrl-primary" type="button" title="Open .schematic, .litematic, or .schem">
+            Open file
+          </button>
+          <input id="file-input" type="file" accept=".schematic,.litematic,.schem" hidden aria-hidden="true" tabindex="-1" />
 
-          <select id="demo-select" class="ctrl-select" aria-label="Built-in 1.12.2 demo">
-            <option value="" disabled>Load demo…</option>
-            <option value="schematic" selected>Demo: 1.12 sorter (.schematic)</option>
-            <option value="litematic">Demo: 1.12 negative-size (.litematic)</option>
-          </select>
+          <span id="doc-meta-rule" class="v-rule hide-xs hidden"></span>
 
-          <span class="v-rule hide-sm"></span>
-
-          <div class="doc-meta hide-sm">
-            <span id="schem-title" class="doc-name">Loading 1.12.2 assets…</span>
+          <div id="doc-meta" class="doc-meta hide-xs hidden">
+            <span id="schem-title" class="doc-name"></span>
             <span id="schem-dims" class="doc-dims"></span>
           </div>
         </div>
 
         <div class="topbar-right">
-          <div class="seg-group" role="group" aria-label="Renderer backend">
-            <button id="btn-mode-webgl" class="seg-btn active" type="button" title="Hardware WebGL renderer">
+          <div class="seg-group hide-xs" role="group" aria-label="Renderer backend">
+            <button id="btn-mode-webgl" class="seg-btn active" type="button" title="Hardware WebGL Studio renderer">
               WebGL
             </button>
             <button id="btn-mode-2d" class="seg-btn" type="button" title="Zero-WebGL Software 2D renderer">
@@ -51,19 +55,33 @@
             </button>
           </div>
 
-          <span class="v-rule"></span>
+          <span class="v-rule hide-xs"></span>
 
-          <div class="export-group">
-            <button class="ctrl-btn" id="btn-shot" type="button" title="Save current view as PNG">Save PNG</button>
-            <button class="ctrl-btn" id="btn-sheet" type="button" title="Save 4-angle contact sheet PNG">4-View</button>
-          </div>
+          <button
+            class="ctrl-btn"
+            id="btn-studio"
+            type="button"
+            aria-expanded="false"
+            title="Lighting, shadows &amp; studio backdrop [L]"
+          >
+            Studio
+          </button>
+          <button
+            class="ctrl-btn"
+            id="btn-export-studio"
+            type="button"
+            disabled
+            title="Render &amp; export PNG, 4-View sheet, or inventories [E]"
+          >
+            Export
+          </button>
 
           <button
             class="ctrl-btn"
             id="btn-toggle-sidebar"
             type="button"
             aria-pressed="true"
-            title="Toggle inspector panel"
+            title="Toggle inspector panel [I]"
           >
             Inspector
           </button>
@@ -71,18 +89,68 @@
       </header>
 
       <main class="workspace">
-        <section class="stage-wrap">
+        <section class="stage-wrap" id="stage-wrap">
           <div id="viewport" class="viewport"></div>
 
-          <!-- Live Cardinal Compass synced to camera yaw -->
-          <div class="compass-widget" id="compass-widget" aria-label="Cardinal orientation" title="Click to reset view [R]">
+          <!-- Clean Empty State when no schematic is loaded -->
+          <div id="empty-state" class="empty-stage">
+            <div class="empty-card">
+              <svg class="empty-mark" viewBox="0 0 36 36" aria-hidden="true">
+                <polygon points="18,3 33,11 18,19 3,11" fill="#37b374" />
+                <polygon points="3,11 18,19 18,33 3,25" fill="#226e4b" />
+                <polygon points="33,11 18,19 18,33 33,25" fill="#174933" />
+                <polyline points="18,3 33,11 33,25 18,33 3,25 3,11 18,3" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
+              </svg>
+              <h1 class="empty-title">Open a Minecraft 1.12.2 schematic</h1>
+              <p class="empty-desc">
+                Drop a schematic file anywhere on this window, or choose one from your device to inspect 3D blocks, redstone, layers, and container inventories.
+              </p>
+              <button id="btn-empty-open" class="ctrl-btn ctrl-primary empty-cta" type="button">
+                Open schematic file
+              </button>
+              <div class="empty-formats">
+                <span>.schematic</span>
+                <span>.litematic</span>
+                <span>.schem</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Cardinal Compass with upright counter-rotated labels -->
+          <button
+            class="compass-widget hidden"
+            id="compass-widget"
+            type="button"
+            aria-label="Reset camera to North-East view"
+            title="Click to reset view [R]"
+          >
             <div class="compass-ring" id="compass-ring">
-              <span class="compass-n">N</span>
-              <span class="compass-e">E</span>
-              <span class="compass-s">S</span>
-              <span class="compass-w">W</span>
+              <span class="compass-tick"></span>
+              <span class="compass-n"><span class="compass-letter">N</span></span>
+              <span class="compass-e"><span class="compass-letter">E</span></span>
+              <span class="compass-s"><span class="compass-letter">S</span></span>
+              <span class="compass-w"><span class="compass-letter">W</span></span>
             </div>
             <span class="compass-axis" id="compass-label">NE</span>
+          </button>
+
+          <!-- Floating Active Layer Slice Pill (shown whenever Y/X/Z slicing is active) -->
+          <div id="slice-pill" class="slice-pill hidden" role="status">
+            <span id="slice-pill-text" class="slice-pill-text">Layer Y = 0</span>
+            <div class="slice-pill-actions">
+              <button id="slice-pill-down" class="pill-mini-btn" type="button" title="Layer down [[]">−</button>
+              <button id="slice-pill-up" class="pill-mini-btn" type="button" title="Layer up []]">+</button>
+              <button id="slice-pill-ghost" class="pill-mini-btn" type="button" title="Toggle ghost layer below (Y-1)">
+                Ghost Y−1
+              </button>
+              <button id="slice-pill-exit" class="pill-mini-btn" type="button" title="Show all layers">Reset</button>
+            </div>
+          </div>
+
+          <!-- Floating Active Material Highlight Pill (shown whenever a material is highlighted in 3D) -->
+          <div id="mat-pill" class="mat-pill hidden" role="status">
+            <span id="mat-pill-text" class="mat-pill-text">Highlighting</span>
+            <button id="mat-pill-clear" class="pill-mini-btn" type="button" title="Clear 3D material highlight">Clear</button>
           </div>
 
           <div id="fallback-banner" class="notice-bar hidden" role="status">
@@ -90,22 +158,115 @@
             <button id="fallback-dismiss" class="notice-close" type="button" aria-label="Dismiss notice">×</button>
           </div>
 
+          <!-- Toast Confirmation -->
+          <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+          <!-- Render Studio Popover (Backdrop, Lighting, Shadows, AO, Emissive) -->
+          <div id="studio-popover" class="studio-popover hidden" role="dialog" aria-label="Render studio settings">
+            <div class="popover-head">
+              <span class="popover-title">Render Studio</span>
+              <button id="studio-close" class="notice-close" type="button" aria-label="Close studio settings">×</button>
+            </div>
+
+            <div class="studio-section">
+              <div class="studio-label">Environment &amp; backdrop</div>
+              <div class="backdrop-grid" id="backdrop-grid">
+                <button class="swatch-btn active" data-backdrop="obsidian" type="button">
+                  <span class="swatch-chip" style="background: radial-gradient(circle at 50% 42%, #2b313d, #111317)"></span>
+                  <span>Obsidian</span>
+                </button>
+                <button class="swatch-btn" data-backdrop="daylight" type="button">
+                  <span class="swatch-chip" style="background: linear-gradient(180deg, #5d99ee, #dceeff)"></span>
+                  <span>Daylight</span>
+                </button>
+                <button class="swatch-btn" data-backdrop="golden" type="button">
+                  <span class="swatch-chip" style="background: linear-gradient(180deg, #1b243f, #7d4854 55%, #e89b56)"></span>
+                  <span>Golden Hr</span>
+                </button>
+                <button class="swatch-btn" data-backdrop="light" type="button">
+                  <span class="swatch-chip" style="background: radial-gradient(circle at 50% 42%, #ffffff, #dcdcd5)"></span>
+                  <span>Gallery</span>
+                </button>
+                <button class="swatch-btn" data-backdrop="blueprint" type="button">
+                  <span class="swatch-chip" style="background: linear-gradient(180deg, #0b192c, #163357)"></span>
+                  <span>Blueprint</span>
+                </button>
+                <button class="swatch-btn" data-backdrop="transparent" type="button">
+                  <span
+                    class="swatch-chip"
+                    style="background: repeating-conic-gradient(#424752 0% 25%, #242830 0% 50%) 50% / 8px 8px"
+                  ></span>
+                  <span>Alpha</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="studio-section">
+              <div class="studio-toggles">
+                <label class="toggle-row">
+                  <span>Soft sun shadows</span>
+                  <input id="chk-shadows" type="checkbox" checked />
+                </label>
+                <label class="toggle-row">
+                  <span>Emissive glow (lamps &amp; redstone)</span>
+                  <input id="chk-emissive" type="checkbox" checked />
+                </label>
+              </div>
+            </div>
+
+            <div class="studio-section">
+              <div class="slider-block mt-0">
+                <div class="slider-head">
+                  <span>Sun direction</span>
+                  <span id="val-sun-az" class="mono-val">36°</span>
+                </div>
+                <input id="slider-sun-az" type="range" min="0" max="360" value="36" class="slider" />
+              </div>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span>Sun elevation</span>
+                  <span id="val-sun-el" class="mono-val">52°</span>
+                </div>
+                <input id="slider-sun-el" type="range" min="15" max="80" value="52" class="slider" />
+              </div>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span>Voxel ambient occlusion</span>
+                  <span id="val-ao" class="mono-val">100%</span>
+                </div>
+                <input id="slider-ao" type="range" min="0" max="100" value="100" class="slider" />
+              </div>
+            </div>
+
+            <div class="studio-section show-xs">
+              <div class="group-row">
+                <span class="studio-label mb-0">Renderer</span>
+                <div class="seg-group" role="group" aria-label="Renderer backend mobile">
+                  <button id="btn-mode-webgl-sm" class="seg-btn active" type="button">WebGL</button>
+                  <button id="btn-mode-2d-sm" class="seg-btn" type="button">2D</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Centered viewport control dock -->
-          <div class="viewport-dock" id="viewport-dock" role="toolbar" aria-label="Camera and display">
-            <button class="dock-btn" data-preset="iso-ne" type="button" title="North-East isometric [1]">NE</button>
+          <div class="viewport-dock hidden" id="viewport-dock" role="toolbar" aria-label="Camera and display">
+            <button class="dock-btn active" data-preset="iso-ne" type="button" title="North-East isometric [1]">NE</button>
             <button class="dock-btn" data-preset="iso-sw" type="button" title="South-West isometric [2]">SW</button>
             <button class="dock-btn" data-preset="front" type="button" title="Front (-Z) [3]">Front</button>
             <button class="dock-btn" data-preset="top" type="button" title="Top (+Y) [4]">Top</button>
+            <button class="dock-btn" id="btn-fit" type="button" title="Fit build to view [R]">Fit</button>
+            <button class="dock-btn" id="btn-spin" type="button" title="Toggle turntable spin [T]">Spin</button>
             <span class="dock-sep"></span>
             <button class="dock-btn" id="btn-ortho" type="button" title="Orthographic projection [O]">Ortho</button>
-            <button class="dock-btn active" id="btn-grid" type="button" title="Floor & 16×16 chunk grid [G]">Grid</button>
-            <button class="dock-btn active" id="btn-axes" type="button" title="Coordinate axes">Axes</button>
+            <button class="dock-btn active" id="btn-grid" type="button" title="Floor &amp; 16×16 chunk grid [G]">Grid</button>
+            <button class="dock-btn" id="btn-axes" type="button" title="Coordinate axes [A]">Axes</button>
             <button class="dock-btn" id="btn-containers" type="button" title="Outline all containers in 3D [C]">
-              Containers
+              Chests
             </button>
-            <span class="dock-sep"></span>
+            <span class="dock-sep hide-touch"></span>
             <button
-              class="dock-btn"
+              class="dock-btn hide-touch"
               id="btn-shortcuts"
               type="button"
               aria-expanded="false"
@@ -125,16 +286,18 @@
               <kbd>WASD + Space/Shift</kbd><span>Free-fly camera</span>
               <kbd>1 2 3 4</kbd><span>NE, SW, Front, Top view</span>
               <kbd>R</kbd><span>Fit build to view</span>
+              <kbd>T</kbd><span>Toggle turntable spin</span>
               <kbd>[ / ]</kbd><span>Step Y layer down / up</span>
               <kbd>O / G / C</kbd><span>Toggle Ortho, Grid, Containers</span>
-              <kbd>Esc</kbd><span>Back / close modal</span>
+              <kbd>L / E</kbd><span>Open Studio / Export modal</span>
+              <kbd>Esc</kbd><span>Close dialog / step back</span>
             </div>
           </div>
 
           <!-- Quiet bottom status strip -->
           <div class="stage-footer" id="stage-footer">
             <div id="hover-readout" class="hover-readout">
-              Drag to orbit, right-drag to pan, scroll to zoom, WASD to fly. Click any container to view inventory.
+              Drop a .schematic, .litematic, or .schem file anywhere to begin
             </div>
             <div id="render-stats" class="render-stats"></div>
           </div>
@@ -146,6 +309,8 @@
             </div>
           </div>
         </section>
+
+        <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
         <aside id="sidebar" class="inspector">
           <nav class="tab-bar" role="tablist">
@@ -199,6 +364,10 @@
                   <button class="ctrl-btn" id="layer-next" type="button" title="Step up []]">Up</button>
                 </div>
                 <input id="slider-single-y" type="range" min="0" max="0" value="0" class="slider" />
+                <label id="ghost-layer-row" class="toggle-row mt-10">
+                  <span>Show ghost layer below (Y−1)</span>
+                  <input id="chk-ghost-below" type="checkbox" checked />
+                </label>
               </div>
 
               <div id="range-layer-controls">
@@ -229,9 +398,10 @@
                   <span>X axis</span>
                   <span id="val-x-range" class="mono-val">0–0</span>
                 </div>
-                <div class="dual-slider">
-                  <input id="slider-min-x" type="range" min="0" max="0" value="0" class="slider" />
-                  <input id="slider-max-x" type="range" min="0" max="0" value="0" class="slider" />
+                <div class="dual-range">
+                  <div class="dual-range-track"><div id="fill-x-range" class="dual-range-fill"></div></div>
+                  <input id="slider-min-x" type="range" min="0" max="0" value="0" class="dual-input" aria-label="Min X" />
+                  <input id="slider-max-x" type="range" min="0" max="0" value="0" class="dual-input" aria-label="Max X" />
                 </div>
               </div>
               <div class="slider-block">
@@ -239,9 +409,10 @@
                   <span>Z axis</span>
                   <span id="val-z-range" class="mono-val">0–0</span>
                 </div>
-                <div class="dual-slider">
-                  <input id="slider-min-z" type="range" min="0" max="0" value="0" class="slider" />
-                  <input id="slider-max-z" type="range" min="0" max="0" value="0" class="slider" />
+                <div class="dual-range">
+                  <div class="dual-range-track"><div id="fill-z-range" class="dual-range-fill"></div></div>
+                  <input id="slider-min-z" type="range" min="0" max="0" value="0" class="dual-input" aria-label="Min Z" />
+                  <input id="slider-max-z" type="range" min="0" max="0" value="0" class="dual-input" aria-label="Max Z" />
                 </div>
               </div>
             </div>
@@ -273,7 +444,18 @@
               <input id="mat-search" class="field" type="search" placeholder="Search materials" />
               <button class="ctrl-btn" id="btn-export-csv" type="button">CSV</button>
             </div>
+            <div id="mat-progress-wrap" class="mat-progress-wrap hidden">
+              <div class="mat-progress-top">
+                <span id="mat-progress-label">0 / 0 gathered</span>
+                <button id="btn-clear-gathered" class="link-btn" type="button">Clear checks</button>
+              </div>
+              <div class="mat-progress-bar"><div id="mat-progress-fill" class="mat-progress-fill"></div></div>
+            </div>
             <div id="mat-summary" class="pane-sub"></div>
+            <div id="mat-highlight-bar" class="mat-highlight-bar hidden">
+              <span id="mat-highlight-label" class="mat-highlight-label"></span>
+              <button id="btn-clear-mat-highlight" class="pane-sub-pill" type="button">Clear 3D highlight</button>
+            </div>
             <div id="mat-list" class="ledger-list"></div>
           </div>
 
@@ -287,9 +469,73 @@
       </main>
     </div>
 
+    <!-- Render Export Studio Modal -->
+    <div id="export-modal-backdrop" class="modal-backdrop hidden">
+      <div class="studio-modal" id="export-modal" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
+        <div class="studio-modal-head">
+          <div>
+            <h2 id="export-modal-title" class="studio-modal-title">Export Studio Render</h2>
+            <div id="export-modal-sub" class="studio-modal-sub">High-resolution showcase PNG &amp; multi-angle sheets</div>
+          </div>
+          <button id="export-modal-close" class="notice-close" type="button" aria-label="Close export studio">×</button>
+        </div>
+
+        <div class="studio-modal-body">
+          <div class="export-field">
+            <span class="studio-label">Render mode</span>
+            <div class="seg-group seg-full" role="group" aria-label="Export mode">
+              <button class="seg-btn active" data-export-mode="single" type="button">Current View</button>
+              <button class="seg-btn" data-export-mode="sheet" type="button">4-View Sheet</button>
+              <button class="seg-btn" data-export-mode="inventories" type="button">Inventories</button>
+            </div>
+          </div>
+
+          <div class="export-field" id="export-res-field">
+            <label class="studio-label" for="export-resolution">Output resolution</label>
+            <div class="select-wrap select-full">
+              <select id="export-resolution" class="ctrl-select">
+                <option value="viewport">Current viewport (1×)</option>
+                <option value="1920x1080">Full HD — 1920 × 1080 (16:9)</option>
+                <option value="2560x1440" selected>2K QHD — 2560 × 1440 (16:9)</option>
+                <option value="3840x2160">4K UHD — 3840 × 2160 (16:9)</option>
+                <option value="2048x2048">Square Showcase — 2048 × 2048 (1:1)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="export-options" id="export-3d-options">
+            <label class="toggle-row">
+              <span>Clean render (hide grid, axes &amp; wireframes)</span>
+              <input id="chk-export-clean" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Transparent background (alpha PNG)</span>
+              <input id="chk-export-transparent" type="checkbox" />
+            </label>
+            <label class="toggle-row" id="row-export-caption">
+              <span>Include studio title &amp; block stats bar</span>
+              <input id="chk-export-caption" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div class="export-options hidden" id="export-inv-options">
+            <label class="toggle-row">
+              <span>Include empty containers</span>
+              <input id="chk-export-empty-inv" type="checkbox" />
+            </label>
+          </div>
+        </div>
+
+        <div class="studio-modal-foot">
+          <button id="btn-export-copy" class="ctrl-btn" type="button">Copy PNG</button>
+          <button id="btn-export-download" class="ctrl-btn ctrl-primary" type="button">Download PNG</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Authentic Minecraft 1.12.2 Inventory Window -->
     <div id="inv-modal-backdrop" class="modal-backdrop hidden">
-      <div class="mc-window" id="inv-modal-window" role="dialog" aria-modal="true" aria-labelledby="mc-inv-title">
+      <div class="mc-window" id="inv-modal-window" role="dialog" aria-modal="true" aria-labelledby="mc-inv-title" tabindex="-1">
         <div class="mc-window-header">
           <div>
             <div id="mc-inv-title" class="mc-inv-title">Chest</div>

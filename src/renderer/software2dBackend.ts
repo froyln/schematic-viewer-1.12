@@ -1,6 +1,13 @@
 import * as THREE from 'three';
+import type { LoadedSchematic, SliceBounds } from '../core';
 import type { LoadedAssets112 } from './assets';
 import type { BuiltSceneGeometry, SoftwareQuad } from './chunkMesher';
+import {
+  collectVisibleSignPlacements,
+  renderSignTextCanvas,
+  type SignQuadPlacement,
+} from './signOverlayHelper';
+import { BACKDROP_THEMES, DEFAULT_STUDIO_SETTINGS, paintStudioBackdrop } from './studioPresets';
 import type { RendererBackend, RenderOverlays } from './webglBackend';
 
 interface AxisSegment {
@@ -65,6 +72,7 @@ export class Software2DRendererBackend implements RendererBackend {
 
   private tileCache = new Map<string, HTMLCanvasElement>();
   private avgColorCache = new Map<string, [number, number, number, number]>();
+  private signOverlays: Array<{ placement: SignQuadPlacement; canvas: HTMLCanvasElement }> = [];
 
   constructor(assets: LoadedAssets112) {
     this.canvas = document.createElement('canvas');
@@ -216,6 +224,14 @@ export class Software2DRendererBackend implements RendererBackend {
       if (aa >= 8) flags |= 8;
       this.qFlags[i] = flags;
     }
+  }
+
+  setSigns(loaded: LoadedSchematic | null, slice: SliceBounds, hiddenBlocks?: Set<string>): void {
+    const placements = collectVisibleSignPlacements(loaded, slice, hiddenBlocks);
+    this.signOverlays = placements.map((placement) => ({
+      placement,
+      canvas: renderSignTextCanvas(placement.lines),
+    }));
   }
 
   private getShadedTile(rect: [number, number, number, number], r: number, g: number, b: number): HTMLCanvasElement | null {
@@ -378,11 +394,15 @@ export class Software2DRendererBackend implements RendererBackend {
     const halfH = H * 0.5;
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (overlays.backgroundColor) {
+    const studio = overlays.studio ?? DEFAULT_STUDIO_SETTINGS;
+    const theme = BACKDROP_THEMES[studio.backdrop] ?? BACKDROP_THEMES.obsidian;
+    if (overlays.backgroundColor === null || studio.backdrop === 'transparent') {
+      ctx.clearRect(0, 0, W, H);
+    } else if (overlays.backgroundColor && overlays.backgroundColor !== '#171716' && overlays.backgroundColor !== 'studio') {
       ctx.fillStyle = overlays.backgroundColor;
       ctx.fillRect(0, 0, W, H);
     } else {
-      ctx.clearRect(0, 0, W, H);
+      paintStudioBackdrop(ctx, W, H, studio.backdrop);
     }
 
     camera.updateMatrixWorld(true);
@@ -407,7 +427,7 @@ export class Software2DRendererBackend implements RendererBackend {
       const gl = Math.max(1, overlays.gridLength);
       const pad = 1;
       ctx.beginPath();
-      ctx.strokeStyle = 'rgba(72, 72, 66, 0.5)';
+      ctx.strokeStyle = theme.gridMinorCss;
       ctx.lineWidth = Math.max(1, this.dpr * 0.75);
       for (let x = -pad; x <= gw + pad; x++) {
         if (x >= 0 && x <= gw && x % 16 === 0) continue;
@@ -420,7 +440,7 @@ export class Software2DRendererBackend implements RendererBackend {
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.strokeStyle = 'rgba(130, 122, 102, 0.75)';
+      ctx.strokeStyle = theme.gridChunkCss;
       ctx.lineWidth = Math.max(1, this.dpr * 1.0);
       for (let x = 0; x <= gw; x += 16) this.drawLine3D(ctx, x, gy, -pad, x, gy, gl + pad, m, halfW, halfH, isOrtho);
       for (let z = 0; z <= gl; z += 16) this.drawLine3D(ctx, -pad, gy, z, gw + pad, gy, z, m, halfW, halfH, isOrtho);
@@ -710,6 +730,41 @@ export class Software2DRendererBackend implements RendererBackend {
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
+    // 5b. Crisp 3D sign text overlays in Software 2D mode
+    if (this.signOverlays.length > 0) {
+      for (const { placement: p, canvas: signCanvas } of this.signOverlays) {
+        if (isOrtho) {
+          if (p.nx * cdx + p.ny * cdy + p.nz * cdz > 0.001) continue;
+        } else {
+          if ((camX - p.cx) * p.nx + (camY - p.cy) * p.ny + (camZ - p.cz) * p.nz <= 0) continue;
+        }
+        const proj: Array<[number, number]> = [];
+        let behind = false;
+        for (const [vx, vy, vz] of p.corners) {
+          const cw = m3 * vx + m7 * vy + m11 * vz + m15;
+          if (!isOrtho && cw <= 0.1) {
+            behind = true;
+            break;
+          }
+          const inv = cw !== 0 ? 1 / cw : 1;
+          const sx = ((m0 * vx + m4 * vy + m8 * vz + m12) * inv + 1) * halfW;
+          const sy = (1 - (m1 * vx + m5 * vy + m9 * vz + m13) * inv) * halfH;
+          proj.push([sx, sy]);
+        }
+        if (behind || proj.length !== 4) continue;
+        const [p0, p1, p2, p3] = proj;
+        const dx1 = p3[0] - p0[0], dy1 = p3[1] - p0[1];
+        const dx2 = p1[0] - p0[0], dy2 = p1[1] - p0[1];
+        if (Math.abs(dx1 * dy2 - dy1 * dx2) < 16) continue;
+        ctx.save();
+        ctx.setTransform(dx1, dy1, dx2, dy2, p0[0], p0[1]);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(signCanvas, 0, 0, signCanvas.width, signCanvas.height, 0, 0, 1, 1);
+        ctx.restore();
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+
     // 6. Wireframe overlays
     if (overlays.highlightContainers && overlays.containerPositions.length > 0) {
       this.drawBoxWireframes(ctx, overlays.containerPositions, '#d4a259', Math.max(1.5, this.dpr * 1.4), 0.032, m, halfW, halfH, isOrtho);
@@ -748,6 +803,7 @@ export class Software2DRendererBackend implements RendererBackend {
   dispose(): void {
     this.tileCache.clear();
     this.avgColorCache.clear();
+    this.signOverlays = [];
     this.quads = [];
     this.qFillStyles = [];
   }

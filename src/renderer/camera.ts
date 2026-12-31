@@ -19,11 +19,24 @@ export interface CameraConfig {
   ortho: boolean;
 }
 
+export interface CameraTransition {
+  startTime: number;
+  durationMs: number;
+  fromTarget: THREE.Vector3;
+  toTarget: THREE.Vector3;
+  fromDist: number;
+  toDist: number;
+  fromYaw: number;
+  toYaw: number;
+  fromPitch: number;
+  toPitch: number;
+}
+
 export class UnifiedCameraController {
   readonly perspCamera: THREE.PerspectiveCamera;
   readonly orthoCamera: THREE.OrthographicCamera;
   ortho = false;
-  fov = 45;
+  fov = 42;
 
   target = new THREE.Vector3(0, 0, 0);
   distance = 20;
@@ -33,6 +46,7 @@ export class UnifiedCameraController {
 
   flyMode = false;
   readonly flyPosition = new THREE.Vector3(10, 10, 10);
+  private transition: CameraTransition | null = null;
 
   constructor(aspect = 16 / 9) {
     this.aspect = aspect;
@@ -43,6 +57,14 @@ export class UnifiedCameraController {
 
   get activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera {
     return this.ortho ? this.orthoCamera : this.perspCamera;
+  }
+
+  get isAnimating(): boolean {
+    return this.transition !== null;
+  }
+
+  cancelTransition(): void {
+    this.transition = null;
   }
 
   setAspect(aspect: number): void {
@@ -63,68 +85,135 @@ export class UnifiedCameraController {
     this.perspCamera.updateProjectionMatrix();
   }
 
-  fitBounds(width: number, height: number, length: number, preset: CameraPreset = 'iso-ne'): void {
+  computeFitPose(
+    width: number,
+    height: number,
+    length: number,
+    preset: CameraPreset = 'iso-ne'
+  ): { target: THREE.Vector3; distance: number; yaw: number; pitch: number } {
+    const { yaw, pitch } = getPresetAngles(preset);
     const cx = width * 0.5;
-    const cy = height * 0.5;
+    // Slight downward shift of camera target raises the build into the visual sweet spot above the bottom dock
+    const cy = height * 0.48 - Math.max(0.25, height * 0.04);
     const cz = length * 0.5;
-    this.target.set(cx, cy, cz);
 
-    const radius = Math.max(2, Math.hypot(width, height, length) * 0.55);
-    const fovRad = (this.fov * Math.PI) / 180;
-    this.distance = Math.max(4, (radius / Math.sin(fovRad * 0.5)) * 1.04);
+    // Project all 8 bounding-box corners into view space to compute exact tight fit for BOTH horizontal & vertical FOV!
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
 
-    this.applyPresetAngles(preset);
+    // Camera forward (from target to camera is fwdOut)
+    const fx = sinY * cosP;
+    const fy = sinP;
+    const fz = cosY * cosP;
+    // Right vector = normalize(cross(worldUp, fwdOut)) ->Wait: camera looks -fwdOut, so right = normalize(cross(-fwdOut, up)) = normalize(cross(up, fwdOut))
+    let rx = fz;
+    let ry = 0;
+    let rz = -fx;
+    const rLen = Math.hypot(rx, rz);
+    if (rLen > 1e-5) {
+      rx /= rLen;
+      rz /= rLen;
+    } else {
+      rx = -cosY;
+      rz = sinY;
+    }
+    // Up vector = cross(fwdOut, right)
+    const ux = fy * rz - fz * ry;
+    const uy = fz * rx - fx * rz;
+    const uz = fx * ry - fy * rx;
+
+    let maxHalfX = 0.5;
+    let maxHalfY = 0.5;
+    let maxDepth = 0.5;
+    for (const bx of [0, width]) {
+      for (const by of [0, height]) {
+        for (const bz of [0, length]) {
+          const dx = bx - cx;
+          const dy = by - cy;
+          const dz = bz - cz;
+          maxHalfX = Math.max(maxHalfX, Math.abs(dx * rx + dy * ry + dz * rz));
+          maxHalfY = Math.max(maxHalfY, Math.abs(dx * ux + dy * uy + dz * uz));
+          maxDepth = Math.max(maxDepth, Math.abs(dx * fx + dy * fy + dz * fz));
+        }
+      }
+    }
+
+    const vFovRad = (this.fov * Math.PI) / 180;
+    const tanV = Math.tan(vFovRad * 0.5);
+    const tanH = tanV * Math.max(0.32, this.aspect);
+
+    // Fill ~68% of vertical and ~76% of horizontal canvas cleanly (works on both ultrawide and 390px portrait mobile!)
+    const padV = this.aspect < 0.8 ? 1.48 : 1.38;
+    const padH = this.aspect < 0.8 ? 1.30 : 1.24;
+    const distV = (maxHalfY * padV) / tanV + maxDepth * 0.45;
+    const distH = (maxHalfX * padH) / tanH + maxDepth * 0.45;
+    const distance = Math.max(3.8, Math.max(distV, distH));
+
+    return { target: new THREE.Vector3(cx, cy, cz), distance, yaw, pitch };
+  }
+
+  fitBounds(width: number, height: number, length: number, preset: CameraPreset = 'iso-ne', animate = false): void {
+    const pose = this.computeFitPose(width, height, length, preset);
+    if (animate && !this.flyMode) {
+      this.animateTo(pose.target, pose.distance, pose.yaw, pose.pitch, 260);
+      return;
+    }
+    this.transition = null;
+    this.target.copy(pose.target);
+    this.distance = pose.distance;
+    this.yaw = pose.yaw;
+    this.pitch = pose.pitch;
     this.flyMode = false;
     this.syncCameras();
   }
 
-  applyPresetAngles(preset: CameraPreset): void {
-    switch (preset) {
-      case 'iso-ne': // Looking from +X, +Y, -Z (North-East)
-        this.yaw = Math.PI * 0.75;
-        this.pitch = 0.56;
-        break;
-      case 'iso-se': // Looking from +X, +Y, +Z (South-East)
-        this.yaw = Math.PI * 0.25;
-        this.pitch = 0.56;
-        break;
-      case 'iso-sw': // Looking from -X, +Y, +Z (South-West)
-        this.yaw = -Math.PI * 0.25;
-        this.pitch = 0.56;
-        break;
-      case 'iso-nw': // Looking from -X, +Y, -Z (North-West)
-        this.yaw = -Math.PI * 0.75;
-        this.pitch = 0.56;
-        break;
-      case 'front': // Looking from -Z toward +Z (North side facing viewer)
-        this.yaw = Math.PI;
-        this.pitch = 0.14;
-        break;
-      case 'back': // Looking from +Z toward -Z
-        this.yaw = 0;
-        this.pitch = 0.14;
-        break;
-      case 'right': // Looking from +X
-        this.yaw = Math.PI * 0.5;
-        this.pitch = 0.14;
-        break;
-      case 'left': // Looking from -X
-        this.yaw = -Math.PI * 0.5;
-        this.pitch = 0.14;
-        break;
-      case 'top':
-        this.yaw = Math.PI;
-        this.pitch = Math.PI * 0.495;
-        break;
-      case 'bottom':
-        this.yaw = Math.PI;
-        this.pitch = -Math.PI * 0.495;
-        break;
+  animateTo(target: THREE.Vector3, distance: number, yaw: number, pitch: number, durationMs = 260): void {
+    // Shortest angular path for yaw
+    const diffYaw = ((((yaw - this.yaw) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    this.flyMode = false;
+    this.transition = {
+      startTime: performance.now(),
+      durationMs,
+      fromTarget: this.target.clone(),
+      toTarget: target.clone(),
+      fromDist: this.distance,
+      toDist: distance,
+      fromYaw: this.yaw,
+      toYaw: this.yaw + diffYaw,
+      fromPitch: this.pitch,
+      toPitch: pitch,
+    };
+  }
+
+  stepTransition(now: number): boolean {
+    if (!this.transition) return false;
+    const tr = this.transition;
+    const rawT = Math.min(1, Math.max(0, (now - tr.startTime) / tr.durationMs));
+    // Smooth cubic ease-out
+    const t = 1 - Math.pow(1 - rawT, 3);
+    this.target.lerpVectors(tr.fromTarget, tr.toTarget, t);
+    this.distance = tr.fromDist + (tr.toDist - tr.fromDist) * t;
+    this.yaw = tr.fromYaw + (tr.toYaw - tr.fromYaw) * t;
+    this.pitch = tr.fromPitch + (tr.toPitch - tr.fromPitch) * t;
+    this.syncCameras();
+    if (rawT >= 1) {
+      this.transition = null;
     }
+    return true;
+  }
+
+  applyPresetAngles(preset: CameraPreset): void {
+    const { yaw, pitch } = getPresetAngles(preset);
+    this.transition = null;
+    this.yaw = yaw;
+    this.pitch = pitch;
     this.syncCameras();
   }
 
   setExact(position: [number, number, number], target: [number, number, number], fov?: number, ortho?: boolean): void {
+    this.transition = null;
     if (fov !== undefined) this.setFov(fov);
     if (ortho !== undefined) this.ortho = ortho;
     this.target.set(target[0], target[1], target[2]);
@@ -140,12 +229,14 @@ export class UnifiedCameraController {
   }
 
   orbit(deltaX: number, deltaY: number): void {
+    this.transition = null;
     this.yaw -= deltaX * 0.007;
     this.pitch = Math.max(-Math.PI * 0.495, Math.min(Math.PI * 0.495, this.pitch + deltaY * 0.007));
     this.syncCameras();
   }
 
   pan(deltaX: number, deltaY: number): void {
+    this.transition = null;
     const cam = this.activeCamera;
     const right = new THREE.Vector3();
     const up = new THREE.Vector3();
@@ -161,6 +252,7 @@ export class UnifiedCameraController {
   }
 
   zoom(factor: number): void {
+    this.transition = null;
     if (this.flyMode) {
       // Dolly smoothly forward/backward along the look direction instead of ignoring scroll in flyMode
       const dir = new THREE.Vector3(
@@ -178,6 +270,7 @@ export class UnifiedCameraController {
   }
 
   moveFly(forward: number, strafe: number, vertical: number, speed: number): void {
+    this.transition = null;
     if (!this.flyMode) {
       this.flyPosition.copy(this.perspCamera.position);
       this.flyMode = true;
@@ -239,6 +332,31 @@ export class UnifiedCameraController {
       fov: this.fov,
       ortho: this.ortho,
     };
+  }
+}
+
+function getPresetAngles(preset: CameraPreset): { yaw: number; pitch: number } {
+  switch (preset) {
+    case 'iso-ne':
+      return { yaw: Math.PI * 0.75, pitch: 0.54 };
+    case 'iso-se':
+      return { yaw: Math.PI * 0.25, pitch: 0.54 };
+    case 'iso-sw':
+      return { yaw: -Math.PI * 0.25, pitch: 0.54 };
+    case 'iso-nw':
+      return { yaw: -Math.PI * 0.75, pitch: 0.54 };
+    case 'front':
+      return { yaw: Math.PI, pitch: 0.14 };
+    case 'back':
+      return { yaw: 0, pitch: 0.14 };
+    case 'right':
+      return { yaw: Math.PI * 0.5, pitch: 0.14 };
+    case 'left':
+      return { yaw: -Math.PI * 0.5, pitch: 0.14 };
+    case 'top':
+      return { yaw: Math.PI, pitch: Math.PI * 0.495 };
+    case 'bottom':
+      return { yaw: Math.PI, pitch: -Math.PI * 0.495 };
   }
 }
 
