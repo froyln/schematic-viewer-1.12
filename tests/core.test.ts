@@ -236,6 +236,27 @@ describe('1.12.2 Blockstate asset file mapping', () => {
     expect(missingItems).toEqual([]);
   });
 
+  it('resolves every MaterialEntry icon without missing checkerboards and with accurate colors', () => {
+    const itemsAtlas = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12/items-atlas.json'), 'utf8')
+    ) as ItemsAtlasManifest;
+    const miss = itemsAtlas.icons.missing;
+    const whiteWool = itemsAtlas.icons['blocks/wool_colored_white'];
+
+    const sorter = loadSchematicFromBytes(buildDemo112SchematicBytes(), 'sorter.schematic');
+    const litematic = loadSchematicFromBytes(buildDemo112LitematicBytes(), 'demo.litematic');
+
+    for (const m of [...sorter.materials, ...litematic.materials]) {
+      const c = resolveItemIconCoords(m.iconItemId, m.iconDamage, itemsAtlas);
+      expect(c[0] === miss[0] && c[1] === miss[1], `Missing material icon for ${m.variantLabel} (${m.iconItemId}:${m.iconDamage})`).toBe(false);
+    }
+
+    const redWool = sorter.materials.find((m) => m.key === 'minecraft:wool:red');
+    expect(redWool).toBeDefined();
+    const redCoords = resolveItemIconCoords(redWool!.iconItemId, redWool!.iconDamage, itemsAtlas);
+    expect(redCoords).not.toEqual(whiteWool);
+  });
+
   it('handles zlib-compressed NBT, submerged 2-high water, flower pot TileEntities, and id-less signs', () => {
     // 1. Zlib NBT
     const rawUncompressed = writeNbt('Z', { v: nbt.int(42) }, false);

@@ -38,6 +38,18 @@ body {
   display: none !important;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 button,
 input,
 select {
@@ -48,7 +60,7 @@ select {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-label:focus-within {
+[tabindex='0']:focus-visible {
   outline: 2px solid var(--redstone);
   outline-offset: 1px;
 }
@@ -64,7 +76,9 @@ label:focus-within {
 .app-shell.headless .inspector,
 .app-shell.headless .viewport-dock,
 .app-shell.headless .stage-footer,
-.app-shell.headless .notice-bar {
+.app-shell.headless .notice-bar,
+.app-shell.headless .compass-widget,
+.app-shell.headless .shortcuts-popover {
   display: none !important;
 }
 
@@ -151,6 +165,12 @@ label:focus-within {
   border-color: var(--line-strong);
 }
 
+.ctrl-btn.active {
+  background: var(--redstone-soft);
+  border-color: rgba(217, 56, 41, 0.55);
+  color: #ffd7d3;
+}
+
 .ctrl-primary {
   background: var(--redstone);
   border-color: var(--redstone);
@@ -189,7 +209,7 @@ label:focus-within {
 
 .seg-btn {
   height: 22px;
-  padding: 0 8px;
+  padding: 0 7px;
   background: transparent;
   border: none;
   border-radius: 2px;
@@ -233,7 +253,81 @@ label:focus-within {
   height: 100%;
 }
 
-/* Subtle dismissible fallback notice */
+/* Live Cardinal Compass */
+.compass-widget {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 5px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+  z-index: 6;
+}
+
+.compass-widget:hover {
+  border-color: var(--line-strong);
+}
+
+.compass-ring {
+  width: 34px;
+  height: 34px;
+  position: relative;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--stage);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.compass-ring span {
+  position: absolute;
+  line-height: 1;
+}
+
+.compass-n {
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--redstone);
+}
+
+.compass-s {
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--ink-3);
+}
+
+.compass-e {
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-2);
+}
+
+.compass-w {
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-3);
+}
+
+.compass-axis {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-2);
+  min-width: 18px;
+  text-align: center;
+}
+
+/* Subtle dismissible notice */
 .notice-bar {
   position: absolute;
   top: 12px;
@@ -250,6 +344,7 @@ label:focus-within {
   font-size: 12px;
   color: var(--ink);
   z-index: 8;
+  max-width: 72%;
 }
 
 .notice-close {
@@ -313,6 +408,47 @@ label:focus-within {
   margin: 0 4px;
 }
 
+/* Shortcuts Popover */
+.shortcuts-popover {
+  position: absolute;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--chrome);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  padding: 12px 14px;
+  z-index: 15;
+  min-width: 280px;
+}
+
+.shortcuts-title {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 8px;
+  color: var(--ink);
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.shortcuts-grid kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  background: var(--stage);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
 /* Quiet Bottom Status Strip */
 .stage-footer {
   position: absolute;
@@ -357,6 +493,7 @@ label:focus-within {
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Drop Overlay */
@@ -392,7 +529,7 @@ label:focus-within {
 
 /* Right Precision Inspector */
 .inspector {
-  width: 316px;
+  width: 318px;
   background: var(--chrome);
   border-left: 1px solid var(--line);
   display: flex;
@@ -444,6 +581,13 @@ label:focus-within {
   color: var(--ink-2);
 }
 
+.sel-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--redstone);
+}
+
 .tab-pane {
   display: none;
   flex: 1;
@@ -470,6 +614,10 @@ label:focus-within {
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
   border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
 }
 
 .field {
@@ -487,7 +635,7 @@ label:focus-within {
   color: var(--ink-3);
 }
 
-/* Flat Architectural Ledger Lists (No SaaS Cards!) */
+/* Flat Architectural Ledger Lists */
 .ledger-list {
   flex: 1;
   overflow-y: auto;
@@ -555,6 +703,7 @@ label:focus-within {
   font-size: 11px;
   color: var(--ink-2);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .locate-btn:hover {
@@ -576,7 +725,8 @@ label:focus-within {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .item-chip {
@@ -591,6 +741,13 @@ label:focus-within {
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.load-more-row {
+  padding: 10px 12px;
+  text-align: center;
+  border-bottom: 1px solid var(--line);
 }
 
 .sprite-16 {
@@ -616,10 +773,16 @@ label:focus-within {
   gap: 10px;
   padding: 7px 12px;
   border-bottom: 1px solid var(--line);
+  cursor: pointer;
 }
 
 .mat-row:hover {
   background: var(--surface);
+}
+
+.mat-row.highlighted {
+  background: rgba(56, 189, 248, 0.12);
+  box-shadow: inset 3px 0 0 #38bdf8;
 }
 
 .mat-left {
@@ -837,10 +1000,32 @@ label:focus-within {
   word-break: break-word;
 }
 
-.list-line {
-  margin-top: 6px;
+.entity-row {
+  margin-top: 8px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   color: var(--ink-2);
+}
+
+.entity-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.entity-row-text {
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.entity-row-pos {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
 }
 
 .empty-note {
@@ -945,6 +1130,17 @@ label:focus-within {
   background: #a8201a;
 }
 
+.mc-slot-labels {
+  display: grid;
+  gap: 2px;
+  justify-content: center;
+  margin-bottom: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #404040;
+  text-align: center;
+}
+
 .mc-inv-grid {
   display: grid;
   gap: 2px;
@@ -983,7 +1179,11 @@ label:focus-within {
   font-size: 12px;
   font-weight: 600;
   color: #ffffff;
-  text-shadow: 1.5px 1.5px 0 #1f1f1f;
+  text-shadow:
+    1px 1px 0 #141414,
+    -1px 1px 0 #141414,
+    1px -1px 0 #141414,
+    -1px -1px 0 #141414;
   pointer-events: none;
 }
 
@@ -1023,7 +1223,7 @@ label:focus-within {
   font-family: var(--font-mono);
   font-size: 12px;
   z-index: 200;
-  max-width: 280px;
+  max-width: 300px;
 }
 
 .mc-tt-name {
@@ -1050,6 +1250,13 @@ label:focus-within {
   color: #9ca3af;
   font-size: 10.5px;
   margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.mc-tt-token {
+  white-space: nowrap;
 }
 
 .mc-tt-hint {
@@ -1058,12 +1265,40 @@ label:focus-within {
   margin-top: 3px;
 }
 
-@media (max-width: 920px) {
+@media (max-width: 960px) {
   .hide-sm {
     display: none;
   }
   .inspector {
     width: 276px;
+  }
+  .stage-footer {
+    gap: 10px;
+  }
+  .render-stats {
+    font-size: 10.5px;
+  }
+}
+
+@media (max-width: 680px) {
+  .inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 88vw);
+    z-index: 25;
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.5);
+  }
+  .export-group {
+    display: none;
+  }
+  .ctrl-select {
+    max-width: 140px;
+  }
+  .viewport-dock {
+    max-width: 96%;
+    overflow-x: auto;
   }
 }
 

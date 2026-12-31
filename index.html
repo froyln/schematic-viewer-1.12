@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>schem112 — Minecraft 1.12.2 Schematic &amp; Litematic Viewer</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23171716'/%3E%3Cpolygon points='16,4 28,10.5 16,17 4,10.5' fill='%23d93829'/%3E%3Cpolygon points='4,10.5 16,17 16,28 4,21.5' fill='%2344443e'/%3E%3Cpolygon points='28,10.5 16,17 16,28 28,21.5' fill='%232d2d29'/%3E%3C/svg%3E"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -19,13 +24,12 @@
           <span class="wordmark">schem112</span>
           <span class="v-rule"></span>
 
-          <label class="ctrl-btn ctrl-primary" for="file-input">
-            Open file
-            <input id="file-input" type="file" accept=".schematic,.litematic,.schem" hidden />
-          </label>
+          <button id="btn-open-file" class="ctrl-btn ctrl-primary" type="button">Open file</button>
+          <input id="file-input" type="file" accept=".schematic,.litematic,.schem" class="sr-only" tabindex="-1" />
 
           <select id="demo-select" class="ctrl-select" aria-label="Built-in 1.12.2 demo">
-            <option value="schematic">Demo: 1.12 sorter (.schematic)</option>
+            <option value="" disabled>Load demo…</option>
+            <option value="schematic" selected>Demo: 1.12 sorter (.schematic)</option>
             <option value="litematic">Demo: 1.12 negative-size (.litematic)</option>
           </select>
 
@@ -54,7 +58,13 @@
             <button class="ctrl-btn" id="btn-sheet" type="button" title="Save 4-angle contact sheet PNG">4-View</button>
           </div>
 
-          <button class="ctrl-btn" id="btn-toggle-sidebar" type="button" aria-pressed="true" title="Toggle inspector panel">
+          <button
+            class="ctrl-btn"
+            id="btn-toggle-sidebar"
+            type="button"
+            aria-pressed="true"
+            title="Toggle inspector panel"
+          >
             Inspector
           </button>
         </div>
@@ -64,24 +74,61 @@
         <section class="stage-wrap">
           <div id="viewport" class="viewport"></div>
 
+          <!-- Live Cardinal Compass synced to camera yaw -->
+          <div class="compass-widget" id="compass-widget" aria-label="Cardinal orientation" title="Click to reset view [R]">
+            <div class="compass-ring" id="compass-ring">
+              <span class="compass-n">N</span>
+              <span class="compass-e">E</span>
+              <span class="compass-s">S</span>
+              <span class="compass-w">W</span>
+            </div>
+            <span class="compass-axis" id="compass-label">NE</span>
+          </div>
+
           <div id="fallback-banner" class="notice-bar hidden" role="status">
             <span id="fallback-text"></span>
             <button id="fallback-dismiss" class="notice-close" type="button" aria-label="Dismiss notice">×</button>
           </div>
 
-          <!-- Single centered viewport control dock -->
+          <!-- Centered viewport control dock -->
           <div class="viewport-dock" id="viewport-dock" role="toolbar" aria-label="Camera and display">
-            <button class="dock-btn" data-preset="iso-ne" type="button" title="North-East isometric">NE</button>
-            <button class="dock-btn" data-preset="iso-sw" type="button" title="South-West isometric">SW</button>
-            <button class="dock-btn" data-preset="front" type="button" title="Front (-Z)">Front</button>
-            <button class="dock-btn" data-preset="top" type="button" title="Top (+Y)">Top</button>
+            <button class="dock-btn" data-preset="iso-ne" type="button" title="North-East isometric [1]">NE</button>
+            <button class="dock-btn" data-preset="iso-sw" type="button" title="South-West isometric [2]">SW</button>
+            <button class="dock-btn" data-preset="front" type="button" title="Front (-Z) [3]">Front</button>
+            <button class="dock-btn" data-preset="top" type="button" title="Top (+Y) [4]">Top</button>
             <span class="dock-sep"></span>
-            <button class="dock-btn" id="btn-ortho" type="button" title="Orthographic projection">Ortho</button>
-            <button class="dock-btn active" id="btn-grid" type="button" title="Floor grid">Grid</button>
+            <button class="dock-btn" id="btn-ortho" type="button" title="Orthographic projection [O]">Ortho</button>
+            <button class="dock-btn active" id="btn-grid" type="button" title="Floor & 16×16 chunk grid [G]">Grid</button>
             <button class="dock-btn active" id="btn-axes" type="button" title="Coordinate axes">Axes</button>
-            <button class="dock-btn" id="btn-containers" type="button" title="Outline all containers in 3D">
+            <button class="dock-btn" id="btn-containers" type="button" title="Outline all containers in 3D [C]">
               Containers
             </button>
+            <span class="dock-sep"></span>
+            <button
+              class="dock-btn"
+              id="btn-shortcuts"
+              type="button"
+              aria-expanded="false"
+              title="Keyboard shortcuts [?]"
+            >
+              ?
+            </button>
+          </div>
+
+          <!-- Compact Keyboard Shortcuts Popover -->
+          <div id="shortcuts-popover" class="shortcuts-popover hidden" role="dialog" aria-label="Keyboard shortcuts">
+            <div class="shortcuts-title">Controls &amp; shortcuts</div>
+            <div class="shortcuts-grid">
+              <kbd>LMB drag</kbd><span>Orbit camera</span>
+              <kbd>RMB / Shift</kbd><span>Pan camera</span>
+              <kbd>Scroll</kbd><span>Zoom / dolly</span>
+              <kbd>WASD + Space/Shift</kbd><span>Free-fly camera</span>
+              <kbd>1 2 3 4</kbd><span>NE, SW, Front, Top view</span>
+              <kbd>R</kbd><span>Fit build to view</span>
+              <kbd>[ / ]</kbd><span>Step Y layer down / up</span>
+              <kbd>O / G / C</kbd><span>Toggle Ortho, Grid, Containers</span>
+              <kbd>Esc</kbd><span>Back / close modal</span>
+            </div>
           </div>
 
           <!-- Quiet bottom status strip -->
@@ -107,17 +154,29 @@
             </button>
             <button class="tab-btn" data-tab="layers" role="tab" type="button">Layers</button>
             <button class="tab-btn" data-tab="materials" role="tab" type="button">Materials</button>
-            <button class="tab-btn" data-tab="inspector" role="tab" type="button">Block</button>
+            <button class="tab-btn" data-tab="inspector" role="tab" type="button">
+              Block <span id="block-sel-dot" class="sel-dot hidden"></span>
+            </button>
           </nav>
 
           <!-- Inventories Tab -->
           <div id="tab-inventories" class="tab-pane active">
             <div class="pane-head">
               <input id="inv-search" class="field" type="search" placeholder="Filter by container or item" />
+              <button
+                class="ctrl-btn"
+                id="btn-inv-nonempty"
+                type="button"
+                aria-pressed="false"
+                title="Show only containers with items"
+              >
+                Filled
+              </button>
               <button class="ctrl-btn" id="btn-export-inv-png" type="button" title="Export inventory grids as PNG">
                 PNG
               </button>
             </div>
+            <div id="inv-summary" class="pane-sub"></div>
             <div id="inv-list" class="ledger-list"></div>
           </div>
 
@@ -128,15 +187,16 @@
                 <span class="group-title">Vertical slice (Y)</span>
                 <div class="seg-group">
                   <button class="seg-btn active" id="layer-mode-range" type="button">Range</button>
-                  <button class="seg-btn" id="layer-mode-single" type="button">Single</button>
+                  <button class="seg-btn" id="layer-mode-below" type="button" title="Show all layers 0..Y">Below</button>
+                  <button class="seg-btn" id="layer-mode-single" type="button" title="Show single Y layer">Single</button>
                 </div>
               </div>
 
               <div id="single-layer-controls" class="hidden">
                 <div class="stepper-row">
-                  <button class="ctrl-btn" id="layer-prev" type="button">Down</button>
+                  <button class="ctrl-btn" id="layer-prev" type="button" title="Step down [[]">Down</button>
                   <span id="layer-single-label" class="mono-val">Y = 0</span>
-                  <button class="ctrl-btn" id="layer-next" type="button">Up</button>
+                  <button class="ctrl-btn" id="layer-next" type="button" title="Step up []]">Up</button>
                 </div>
                 <input id="slider-single-y" type="range" min="0" max="0" value="0" class="slider" />
               </div>
@@ -229,7 +289,7 @@
 
     <!-- Authentic Minecraft 1.12.2 Inventory Window -->
     <div id="inv-modal-backdrop" class="modal-backdrop hidden">
-      <div class="mc-window" id="inv-modal-window" role="dialog" aria-modal="true">
+      <div class="mc-window" id="inv-modal-window" role="dialog" aria-modal="true" aria-labelledby="mc-inv-title">
         <div class="mc-window-header">
           <div>
             <div id="mc-inv-title" class="mc-inv-title">Chest</div>
@@ -241,6 +301,7 @@
             <button id="mc-inv-close" class="mc-close-btn" type="button" title="Close (Esc)">×</button>
           </div>
         </div>
+        <div id="mc-inv-slot-labels" class="mc-slot-labels hidden"></div>
         <div id="mc-inv-grid" class="mc-inv-grid"></div>
         <div id="mc-inv-footer" class="mc-inv-footer"></div>
       </div>
