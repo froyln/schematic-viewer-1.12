@@ -16,6 +16,8 @@ export interface BakedQuad {
   uvs: [[number, number], [number, number], [number, number], [number, number]];
   /** Raw atlas pixel rect [x, y, w, h] for crisp Canvas 2D software drawImage */
   atlasRect: [number, number, number, number];
+  /** Normalized [0..1] UVs within atlasRect for each of the 4 vertices (preserves UV rotation & flips in Software 2D!) */
+  uvLocal: [number, number, number, number, number, number, number, number];
   /** Face outward normal */
   normal: [number, number, number];
   /** Cardinal cullface direction after blockstate rotation, or null if non-cullable */
@@ -66,8 +68,8 @@ function getBlockTint(state: BlockState, tintindex?: number): [number, number, n
   if (s === 'redstone_wire') {
     return redstonePowerTint(Number(state.properties.power ?? 0));
   }
-  if (s === 'grass' || s === 'tallgrass' || s === 'double_plant') {
-    return hexToRgb(0x79c05a); // Plains grass
+  if (s === 'grass' || s === 'tallgrass' || s === 'double_plant' || s === 'flower_pot') {
+    return hexToRgb(0x79c05a); // Plains grass / potted fern
   }
   if (s === 'leaves' || s === 'leaves2') {
     const v = state.properties.variant;
@@ -284,6 +286,13 @@ function makeEntityBoxQuads(
     const rw = Math.max(1, (Math.abs(uvPx[2] - uvPx[0]) / texW) * entry.w);
     const rh = Math.max(1, (Math.abs(uvPx[3] - uvPx[1]) / texH) * entry.h);
 
+    const flipU = uvPx[0] > uvPx[2];
+    const flipV = uvPx[1] > uvPx[3];
+    const lu0 = flipU ? 1 : 0;
+    const lu1 = flipU ? 0 : 1;
+    const lv0 = flipV ? 1 : 0;
+    const lv1 = flipV ? 0 : 1;
+
     quads.push({
       verts: rotVerts,
       uvs: [
@@ -293,6 +302,7 @@ function makeEntityBoxQuads(
         [u1, v0],
       ],
       atlasRect: [rx, ry, rw, rh],
+      uvLocal: [lu0, lv0, lu0, lv1, lu1, lv1, lu1, lv0],
       normal,
       cullface: null,
       tint,
@@ -532,19 +542,38 @@ export class ModelResolver112 {
           [u1, v0],
         ];
 
-        // Face texture rotation + uvlock compensation
+        // Face texture rotation + uvlock compensation (both Y and X=180 upside-down stairs!)
         let uvRotDeg = face.rotation ?? 0;
         if (uvlock && (rxDeg || ryDeg)) {
           if (dir === 'up') uvRotDeg -= ryDeg;
           else if (dir === 'down') uvRotDeg += ryDeg;
+          else if (rxDeg === 180) uvRotDeg += 180;
         }
         const steps = (((Math.round(uvRotDeg / 90) % 4) + 4) % 4);
+        const flipU = fu0 > fu1;
+        const flipV = fv0 > fv1;
+        const lu0 = flipU ? 1 : 0;
+        const lu1 = flipU ? 0 : 1;
+        const lv0 = flipV ? 1 : 0;
+        const lv1 = flipV ? 0 : 1;
+        let localCorners: [[number, number], [number, number], [number, number], [number, number]] = [
+          [lu0, lv0],
+          [lu0, lv1],
+          [lu1, lv1],
+          [lu1, lv0],
+        ];
         if (steps > 0) {
           uvCorners = [
             uvCorners[steps % 4],
             uvCorners[(1 + steps) % 4],
             uvCorners[(2 + steps) % 4],
             uvCorners[(3 + steps) % 4],
+          ];
+          localCorners = [
+            localCorners[steps % 4],
+            localCorners[(1 + steps) % 4],
+            localCorners[(2 + steps) % 4],
+            localCorners[(3 + steps) % 4],
           ];
         }
 
@@ -557,6 +586,12 @@ export class ModelResolver112 {
           verts,
           uvs: uvCorners,
           atlasRect: [ax, ay, aw, ah],
+          uvLocal: [
+            localCorners[0][0], localCorners[0][1],
+            localCorners[1][0], localCorners[1][1],
+            localCorners[2][0], localCorners[2][1],
+            localCorners[3][0], localCorners[3][1],
+          ],
           normal,
           cullface: rotateCullface((face.cullface as FaceDir | undefined) ?? null, rxDeg, ryDeg),
           tint: getBlockTint(state, face.tintindex),
@@ -807,6 +842,7 @@ export class ModelResolver112 {
             [u1, v0],
           ],
           atlasRect: [entry.x, entry.y, entry.w, entry.h],
+          uvLocal: [0, 0, 0, 1, 1, 1, 1, 0],
           normal: FACE_NORMALS[dir],
           cullface: dir === 'up' && hPx < 16 ? null : dir,
           tint,
@@ -1018,6 +1054,7 @@ export class ModelResolver112 {
           [u1, v0],
         ],
         atlasRect: [entry.x, entry.y, entry.w, entry.h],
+        uvLocal: [0, 0, 0, 1, 1, 1, 1, 0],
         normal: FACE_NORMALS[dir],
         cullface: dir,
         tint: getBlockTint(state, -1),
@@ -1031,11 +1068,92 @@ export class ModelResolver112 {
 }
 
 /**
- * Builds crisp 3D geometry for 1.12.2 minecart entities (minecart, hopper_minecart,
- * chest_minecart, tnt_minecart, furnace_minecart) so technical redstone contraptions render completely!
+ * Builds crisp 3D geometry for 1.12.2 entities (minecarts, hopper/chest/tnt/furnace minecarts,
+ * item frames, armor stands) so technical redstone & storage builds render completely!
  */
-export function buildEntityQuads112(entityId: string, atlas: AtlasManifest): BakedQuad[] {
+export function buildEntityQuads112(
+  entityId: string,
+  atlas: AtlasManifest,
+  raw?: Record<string, unknown>
+): BakedQuad[] {
   const s = shortName(entityId);
+
+  // 1. Item Frames (ubiquitous on 1.12.2 storage halls!)
+  if (s === 'item_frame') {
+    // In 1.12.2 NBT, Facing byte: 0=south(+Z), 1=west(-X), 2=north(-Z), 3=east(+X)
+    const fByte = Number(raw?.Facing ?? 0);
+    const ry = fByte === 0 ? 180 : fByte === 1 ? 270 : fByte === 2 ? 0 : 90;
+    const frame = makeEntityBoxQuads(
+      [2, 2, 15],
+      [14, 14, 16],
+      'blocks/planks_birch',
+      16,
+      16,
+      {
+        north: [0, 0, 16, 16],
+        south: [0, 0, 16, 16],
+        up: [0, 0, 16, 2],
+        down: [0, 0, 16, 2],
+        east: [0, 0, 2, 16],
+        west: [0, 0, 2, 16],
+      },
+      atlas,
+      0,
+      ry
+    );
+    const inner = makeEntityBoxQuads(
+      [3, 3, 14.8],
+      [13, 13, 15.2],
+      'blocks/itemframe_background',
+      16,
+      16,
+      { north: [2, 2, 14, 14] },
+      atlas,
+      0,
+      ry
+    );
+    return [...frame, ...inner].map((q) => ({
+      ...q,
+      verts: q.verts.map(([x, y, z]) => [x - 0.5, y - 0.5, z - 0.5]) as BakedQuad['verts'],
+    }));
+  }
+
+  // 2. Armor Stands
+  if (s === 'armor_stand') {
+    const base = makeEntityBoxQuads(
+      [2, 0, 2],
+      [14, 1.5, 14],
+      'blocks/stone_slab_top',
+      16,
+      16,
+      { up: [0, 0, 16, 16], down: [0, 0, 16, 16], north: [0, 0, 16, 2], south: [0, 0, 16, 2], east: [0, 0, 16, 2], west: [0, 0, 16, 2] },
+      atlas
+    );
+    const post = makeEntityBoxQuads(
+      [6.5, 1.5, 6.5],
+      [9.5, 26, 9.5],
+      'blocks/planks_oak',
+      16,
+      16,
+      { up: [0, 0, 4, 4], north: [0, 0, 4, 16], south: [0, 0, 4, 16], east: [0, 0, 4, 16], west: [0, 0, 4, 16] },
+      atlas
+    );
+    const shoulders = makeEntityBoxQuads(
+      [2, 20, 6.5],
+      [14, 23, 9.5],
+      'blocks/planks_oak',
+      16,
+      16,
+      { up: [0, 0, 16, 4], down: [0, 0, 16, 4], north: [0, 0, 16, 4], south: [0, 0, 16, 4], east: [0, 0, 4, 4], west: [0, 0, 4, 4] },
+      atlas
+    );
+    return [...base, ...post, ...shoulders].map((q) => ({
+      ...q,
+      verts: q.verts.map(([x, y, z]) => [x - 0.5, y, z - 0.5]) as BakedQuad['verts'],
+    }));
+  }
+
+  // 3. Minecarts (regular, hopper, chest, tnt, furnace)
   if (!s.includes('minecart')) return [];
   const tex = 'entity/minecart';
   const quads: BakedQuad[] = [];

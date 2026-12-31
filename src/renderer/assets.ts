@@ -159,13 +159,94 @@ export function resolveItemIconCoords(
     const c = COLORS_112[damage & 15] ?? 'white';
     return tryKey(`blocks/wool_colored_${c}`) ?? icons.missing;
   }
-  if (s === 'planks') {
+  if (s === 'planks' || s === 'wooden_slab' || s === 'double_wooden_slab') {
     const w = WOOD_112[damage % 6] ?? 'oak';
     return tryKey(`blocks/planks_${w}`) ?? icons.missing;
+  }
+  if (s === 'stone') {
+    const st = ['stone', 'stone_granite', 'stone_granite_smooth', 'stone_diorite', 'stone_diorite_smooth', 'stone_andesite', 'stone_andesite_smooth'];
+    return tryKey(`blocks/${st[damage] ?? 'stone'}`) ?? icons.missing;
+  }
+  if (s === 'dirt') {
+    const dt = ['dirt', 'coarse_dirt', 'dirt_podzol_top'];
+    return tryKey(`blocks/${dt[damage] ?? 'dirt'}`) ?? icons.missing;
+  }
+  if (s === 'sand') {
+    return tryKey(damage === 1 ? 'blocks/red_sand' : 'blocks/sand') ?? icons.missing;
+  }
+  if (s === 'sandstone') {
+    const ss = ['sandstone_normal', 'sandstone_carved', 'sandstone_smooth'];
+    return tryKey(`blocks/${ss[damage] ?? 'sandstone_normal'}`) ?? icons.missing;
+  }
+  if (s === 'stonebrick') {
+    const sb = ['stonebrick', 'stonebrick_mossy', 'stonebrick_cracked', 'stonebrick_carved'];
+    return tryKey(`blocks/${sb[damage] ?? 'stonebrick'}`) ?? icons.missing;
+  }
+  if (s === 'prismarine') {
+    const pr = ['prismarine_rough', 'prismarine_bricks', 'prismarine_dark'];
+    return tryKey(`blocks/${pr[damage] ?? 'prismarine_rough'}`) ?? icons.missing;
+  }
+  if (s === 'quartz_block') {
+    const qz = ['quartz_block_side', 'quartz_block_chiseled', 'quartz_block_lines'];
+    return tryKey(`blocks/${qz[Math.min(2, damage)] ?? 'quartz_block_side'}`) ?? icons.missing;
+  }
+  if (s === 'stone_slab' || s === 'double_stone_slab') {
+    const sl = ['stone_slab_side', 'sandstone_normal', 'planks_oak', 'cobblestone', 'brick', 'stonebrick', 'nether_brick', 'quartz_block_side'];
+    return tryKey(`blocks/${sl[damage & 7] ?? 'stone_slab_side'}`) ?? icons.missing;
+  }
+  if (s === 'sapling') {
+    const sp = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'roofed_oak'];
+    return tryKey(`blocks/sapling_${sp[damage % 6] ?? 'oak'}`) ?? icons.missing;
+  }
+  if (s === 'leaves') {
+    const lv = ['oak', 'spruce', 'birch', 'jungle'];
+    return tryKey(`blocks/leaves_${lv[damage & 3] ?? 'oak'}`) ?? icons.missing;
+  }
+  if (s === 'leaves2') {
+    return tryKey(damage & 1 ? 'blocks/leaves_big_oak' : 'blocks/leaves_acacia') ?? icons.missing;
   }
   if (s === 'log') {
     const w = WOOD_112[damage & 3] ?? 'oak';
     return tryKey(`blocks/log_${w}`) ?? icons.missing;
+  }
+  if (s === 'log2') {
+    return tryKey(damage & 1 ? 'blocks/log_big_oak' : 'blocks/log_acacia') ?? icons.missing;
+  }
+  if (s === 'fence' || s === 'fence_gate') return tryKey('blocks/planks_oak') ?? icons.missing;
+  if (s === 'spruce_fence' || s === 'spruce_fence_gate') return tryKey('blocks/planks_spruce') ?? icons.missing;
+  if (s === 'birch_fence' || s === 'birch_fence_gate') return tryKey('blocks/planks_birch') ?? icons.missing;
+  if (s === 'jungle_fence' || s === 'jungle_fence_gate') return tryKey('blocks/planks_jungle') ?? icons.missing;
+  if (s === 'acacia_fence' || s === 'acacia_fence_gate') return tryKey('blocks/planks_acacia') ?? icons.missing;
+  if (s === 'dark_oak_fence' || s === 'dark_oak_fence_gate') return tryKey('blocks/planks_big_oak') ?? icons.missing;
+  if (s === 'nether_brick_fence') return tryKey('blocks/nether_brick') ?? icons.missing;
+  if (s === 'anvil') {
+    const dmg = Math.max(0, Math.min(2, damage));
+    return tryKey(`blocks/anvil_top_damaged_${dmg}`) ?? tryKey('blocks/anvil_base') ?? icons.missing;
+  }
+  if (s === 'wooden_door') return tryKey('items/door_wood') ?? icons.missing;
+  if (s === 'iron_door') return tryKey('items/door_iron') ?? icons.missing;
+  if (s === 'spruce_door') return tryKey('items/door_spruce') ?? icons.missing;
+  if (s === 'birch_door') return tryKey('items/door_birch') ?? icons.missing;
+  if (s === 'jungle_door') return tryKey('items/door_jungle') ?? icons.missing;
+  if (s === 'acacia_door') return tryKey('items/door_acacia') ?? icons.missing;
+  if (s === 'dark_oak_door') return tryKey('items/door_dark_oak') ?? icons.missing;
+  if (s === 'boat') return tryKey('items/oak_boat') ?? icons.missing;
+  if (s === 'bed') {
+    const c = COLORS_112[damage & 15] ?? 'red';
+    return tryKey(`blocks/wool_colored_${c}`) ?? icons.missing;
+  }
+  if (s === 'skull') {
+    const sk = ['items/bone', 'blocks/coal_block', 'items/rotten_flesh', 'blocks/clay', 'items/gunpowder', 'blocks/obsidian'];
+    return tryKey(sk[damage] ?? 'items/bone') ?? icons.missing;
+  }
+  if (s === 'totem_of_undying') return tryKey('items/totem') ?? icons.missing;
+  if (s === 'golden_apple') return tryKey('items/apple_golden') ?? icons.missing;
+  if (s === 'fish') {
+    const f = ['fish_cod_raw', 'fish_salmon_raw', 'fish_clownfish_raw', 'fish_pufferfish_raw'];
+    return tryKey(`items/${f[damage] ?? 'fish_cod_raw'}`) ?? icons.missing;
+  }
+  if (s === 'cooked_fish') {
+    return tryKey(damage === 1 ? 'items/fish_salmon_cooked' : 'items/fish_cod_cooked') ?? icons.missing;
   }
   if (s === 'dye') {
     const c = DYE_NAMES_112[damage & 15] ?? 'black';
@@ -207,9 +288,10 @@ export function resolveItemIconCoords(
   if (s === 'tnt_minecart') return tryKey('items/minecart_tnt') ?? icons.missing;
   if (s === 'furnace_minecart') return tryKey('items/minecart_furnace') ?? icons.missing;
   if (s === 'minecart') return tryKey('items/minecart_normal') ?? icons.missing;
-  if (s === 'potion' || s === 'splash_potion' || s === 'lingering_potion') {
-    return tryKey('items/potion_bottle_drinkable') ?? icons.missing;
-  }
+  if (s === 'potion') return tryKey('items/potion_bottle_drinkable') ?? icons.missing;
+  if (s === 'splash_potion') return tryKey('items/potion_bottle_splash') ?? icons.missing;
+  if (s === 'lingering_potion') return tryKey('items/potion_bottle_lingering') ?? icons.missing;
+  if (s === 'spawn_egg') return tryKey('items/spawn_egg') ?? icons.missing;
 
   return (
     tryKey(s) ??
