@@ -120,7 +120,7 @@ Usage:
   schem112 blocks <file> [--pos x,y,z | --find pattern | --box x1,y1,z1,x2,y2,z2 | --ascii y] [--json]
   schem112 render <file> -o <out.png> [options]
   schem112 render-inventories <file> -o <out.png> [--max 12] [--json]
-  schem112 layers <file> --out-dir <dir> [--from 0 --to N] [--preset top|iso-ne] [--width 800 --height 800] [--json]
+  schem112 layers <file> --out-dir <dir> [--from 0 --to N] [--preset top|iso-ne] [--width 800 --height 800] [--redstone-tweaks] [--json]
   schem112 demo -o <out.schematic|out.litematic>
 
 Render options:
@@ -136,6 +136,7 @@ Render options:
   --hide <b1,b2,...>         Hide block types (e.g. glass,stained_glass,water)
   --highlight-containers     Draw amber 3D wireframes around every chest/hopper/shulker
   --highlight <x,y,z;...>    Draw cyan 3D wireframes around specific coordinates
+  --redstone-tweaks          Use the Xekr Redstone Tweaks 1.12 textures (power numbers, clearer components)
   --no-grid --no-axes --transparent
   --renderer <webgl|software2d>  Force WebGL or zero-WebGL Software 2D renderer
   --json                     Print machine-readable JSON output
@@ -352,6 +353,7 @@ async function main(): Promise<void> {
         showGrid: !flags['no-grid'],
         showAxes: !flags['no-axes'],
         transparent: Boolean(flags.transparent),
+        redstoneTweaks: Boolean(flags['redstone-tweaks']),
         renderer: (flags.renderer as BackendMode | undefined) ?? 'webgl',
         sheet: Boolean(flags.sheet),
         views: typeof flags.views === 'string' ? (flags.views.split(',') as CameraPreset[]) : undefined,
@@ -409,6 +411,7 @@ async function main(): Promise<void> {
           preset,
           ortho: preset === 'top' || Boolean(flags.ortho),
           slice: { minY: y, maxY: y },
+          redstoneTweaks: Boolean(flags['redstone-tweaks']),
           renderer: (flags.renderer as BackendMode | undefined) ?? 'webgl',
         });
         const p = path.resolve(outDir, `layer-${String(y).padStart(3, '0')}.png`);

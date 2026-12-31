@@ -85,6 +85,7 @@ export interface HeadlessRenderOptions {
   showGrid?: boolean;
   showAxes?: boolean;
   transparent?: boolean;
+  redstoneTweaks?: boolean;
   renderer?: BackendMode;
   sheet?: boolean;
   views?: CameraPreset[];
@@ -170,6 +171,10 @@ export class HeadlessRenderSession {
         const api = (window as unknown as { __SCHEM_VIEWER__: Record<string, (...a: unknown[]) => unknown> }).__SCHEM_VIEWER__;
         if (options.renderer) {
           api.setBackend(options.renderer);
+        }
+        const wantTweaks = options.redstoneTweaks ?? false;
+        if ((await api.setRedstoneTweaks(wantTweaks)) !== wantTweaks) {
+          throw new Error('Could not load the Redstone Tweaks pack. Run "npm run build" to rebuild the viewer.');
         }
         const summary = (await api.loadBytes(b64Data, fName)) as Record<string, unknown>;
         if (options.slice) api.setSlice(options.slice);

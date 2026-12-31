@@ -51,6 +51,9 @@ node bin/schem112.mjs inventories mybuild.litematic --json
 # Render a 4-angle labeled contact sheet with containers highlighted
 node bin/schem112.mjs render mybuild.litematic --sheet --highlight-containers -o overview.png
 
+# Render with the Xekr Redstone Tweaks 1.12 textures
+node bin/schem112.mjs render mybuild.litematic --redstone-tweaks -o redstone.png
+
 # Render using the zero-WebGL Software 2D renderer
 node bin/schem112.mjs render mybuild.litematic --renderer software2d -o render-2d.png
 

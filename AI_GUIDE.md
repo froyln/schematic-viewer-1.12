@@ -28,6 +28,7 @@ This tool is designed so AI agents (Claude, Gemini, Codex, Cursor, etc.) can ins
    ```bash
    schem112 render build.litematic --preset front --hide glass,stained_glass,water -o redstone.png --json
    schem112 render build.litematic --layer 2 --preset top --ortho -o layer2.png --json
+   schem112 render build.litematic --redstone-tweaks -o redstone-tweaks.png --json
    schem112 render build.litematic --renderer software2d -o no-webgl.png --json
    ```
 6. **Render visual Minecraft-style inventory sheets (for vision inspection):**
@@ -54,8 +55,8 @@ Available MCP tools:
 - `inspect_schematic` — dimensions, regions, materials, containers, signs, entities
 - `list_inventories` — slot contents, nested shulkers, enchantments, comparator SS (0–15)
 - `query_blocks` — coordinate lookup, block search, top-down ASCII layer maps
-- `render_schematic` — single angle / slice / cutaway PNG (saves to disk + returns inline image)
-- `render_contact_sheet` — labeled 2×2 overview PNG with axis legend
+- `render_schematic` — single angle / slice / cutaway PNG (saves to disk + returns inline image); `redstone_tweaks: true` uses the Redstone Tweaks textures
+- `render_contact_sheet` — labeled 2×2 overview PNG with axis legend; also accepts `redstone_tweaks`
 - `render_inventories` — Minecraft-style inventory grid PNG
 
 ## Programmable Browser API (`window.__SCHEM_VIEWER__`)

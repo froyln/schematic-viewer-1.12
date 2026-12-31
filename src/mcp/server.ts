@@ -94,6 +94,7 @@ const TOOLS = [
           items: { type: 'array', items: { type: 'number' } },
           description: 'Specific [x,y,z] coordinates to highlight in cyan',
         },
+        redstone_tweaks: { type: 'boolean', description: 'Use the Xekr Redstone Tweaks 1.12 textures (power numbers, clearer components; default: false)' },
         renderer: { type: 'string', enum: ['webgl', 'software2d'], description: 'Rendering backend (default: webgl)' },
         include_image: { type: 'boolean', description: 'Include inline base64 PNG image in MCP response (default: true)' },
       },
@@ -111,6 +112,7 @@ const TOOLS = [
         output_path: { type: 'string', description: 'Optional PNG output path on disk' },
         views: { type: 'array', items: { type: 'string' }, description: 'Presets to include (default: iso-ne, iso-sw, top, front)' },
         highlight_containers: { type: 'boolean', description: 'Highlight all containers in 3D' },
+        redstone_tweaks: { type: 'boolean', description: 'Use the Xekr Redstone Tweaks 1.12 textures (power numbers, clearer components; default: false)' },
         renderer: { type: 'string', enum: ['webgl', 'software2d'] },
         include_image: { type: 'boolean', description: 'Include inline base64 PNG image (default: true)' },
       },
@@ -285,6 +287,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       highlights: Array.isArray(args.highlights)
         ? (args.highlights as number[][]).map((h) => [h[0], h[1], h[2]] as [number, number, number])
         : undefined,
+      redstoneTweaks: args.redstone_tweaks === true,
       renderer: (args.renderer as BackendMode | undefined) ?? 'webgl',
       sheet: isSheet,
       views: Array.isArray(args.views) ? (args.views as CameraPreset[]) : undefined,
@@ -339,6 +342,9 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
   throw new Error(`Unknown tool: ${name}`);
 }
 
+// Tool calls share one browser page, so they run one at a time.
+let toolQueue: Promise<unknown> = Promise.resolve();
+
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
 rl.on('line', async (line) => {
@@ -369,7 +375,11 @@ rl.on('line', async (line) => {
       send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
     } else if (req.method === 'tools/call') {
       const params = req.params || {};
-      const result = await handleToolCall(String(params.name || ''), (params.arguments as Record<string, unknown>) || {});
+      const call = toolQueue.then(() =>
+        handleToolCall(String(params.name || ''), (params.arguments as Record<string, unknown>) || {})
+      );
+      toolQueue = call.catch(() => undefined);
+      const result = await call;
       send({ jsonrpc: '2.0', id, result });
     } else if (id !== undefined) {
       send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${req.method}` } });
