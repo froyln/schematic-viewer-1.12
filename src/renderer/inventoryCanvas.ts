@@ -11,7 +11,9 @@ export function renderInventoriesSheetToDataUrl(
   assets: LoadedAssets112,
   maxContainers = 12
 ): string {
-  const list = inventories.slice(0, maxContainers);
+  // Prioritize populated containers so visual inventory sheets show items first
+  const ordered = [...inventories].sort((a, b) => Number(b.totalItems > 0) - Number(a.totalItems > 0));
+  const list = ordered.slice(0, maxContainers);
   const SLOT = 40;
   const PAD = 16;
   const CARD_W = 9 * SLOT + PAD * 2;

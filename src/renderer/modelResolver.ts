@@ -731,8 +731,8 @@ export class ModelResolver112 {
         : 'entity/shulker/shulker_purple';
       const [rx, ry] = facingToShulkerRot(state.properties.facing || 'up');
       const base = makeEntityBoxQuads(
-        [0, 0, 0],
-        [16, 8, 16],
+        [0.04, 0, 0.04],
+        [15.96, 8, 15.96],
         tex,
         64,
         64,
@@ -746,7 +746,9 @@ export class ModelResolver112 {
         },
         this.atlas,
         rx,
-        ry
+        ry,
+        [1, 1, 1],
+        'cutout'
       );
       const lid = makeEntityBoxQuads(
         [0, 4, 0],
@@ -764,7 +766,9 @@ export class ModelResolver112 {
         },
         this.atlas,
         rx,
-        ry
+        ry,
+        [1, 1, 1],
+        'cutout'
       );
       return { quads: [...base, ...lid], ao: true };
     }
