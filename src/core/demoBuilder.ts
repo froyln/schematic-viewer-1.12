@@ -176,7 +176,7 @@ export function buildDemo112SchematicBytes(): Uint8Array {
       x: nbt.int(2),
       y: nbt.int(4),
       z: nbt.int(3),
-      CustomName: nbt.string('Diamond Filter (SS=3)'),
+      CustomName: nbt.string('Diamond Filter (SS=2 rest)'),
       Items: nbt.list(TAG_COMPOUND, [
         itemTag(0, 'minecraft:diamond', 41),
         itemTag(1, 'minecraft:stick', 1, 0, { tag: nbt.compound({ display: nbt.compound({ Name: nbt.string('Filter Block') }) }) }),
@@ -191,7 +191,7 @@ export function buildDemo112SchematicBytes(): Uint8Array {
       x: nbt.int(4),
       y: nbt.int(4),
       z: nbt.int(3),
-      CustomName: nbt.string('Iron Filter (SS=3)'),
+      CustomName: nbt.string('Iron Filter (SS=2 rest)'),
       Items: nbt.list(TAG_COMPOUND, [
         itemTag(0, 'minecraft:iron_ingot', 41),
         itemTag(1, 'minecraft:paper', 1, 0, { tag: nbt.compound({ display: nbt.compound({ Name: nbt.string('Filter Paper') }) }) }),
