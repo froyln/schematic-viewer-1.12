@@ -89,7 +89,8 @@ function parseLegacySchematic(root: NbtCompound, fileName: string): Schematic {
     let id = rawBlocks[i] & 0xff;
     if (rawAdd) {
       const addByte = rawAdd[i >> 1] & 0xff;
-      const nibble = (i & 1) === 0 ? addByte & 0x0f : (addByte >> 4) & 0x0f;
+      // MCEdit / WorldEdit spec: even index uses high nibble, odd index uses low nibble
+      const nibble = (i & 1) === 0 ? (addByte >> 4) & 0x0f : addByte & 0x0f;
       id |= nibble << 8;
     }
     const data = rawData[i] & 0x0f;

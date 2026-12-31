@@ -1,4 +1,4 @@
-import { LEGACY_ITEM_IDS_112 } from './legacy112';
+import { COLORS_112, LEGACY_ITEM_IDS_112 } from './legacy112';
 import { shortName } from './actualState112';
 import {
   blockKey,
@@ -415,13 +415,48 @@ export function extractInventories(schem: Schematic): ContainerInventory[] {
 export interface MaterialEntry {
   key: string;
   blockId: string;
+  /** Normalized 1.12.2 item ID for accurate material icon lookup */
+  iconItemId: string;
+  /** 1.12.2 metadata/damage value for colored/variant material icons */
+  iconDamage: number;
   variantLabel: string;
   count: number;
   stacks: string;
 }
 
+const WOOD_DAMAGE_112: Record<string, number> = {
+  oak: 0, spruce: 1, birch: 2, jungle: 3, acacia: 4, dark_oak: 5,
+};
+const STONE_DAMAGE_112: Record<string, number> = {
+  stone: 0, granite: 1, smooth_granite: 2, diorite: 3, smooth_diorite: 4, andesite: 5, smooth_andesite: 6,
+};
+const DIRT_DAMAGE_112: Record<string, number> = { dirt: 0, coarse_dirt: 1, podzol: 2 };
+const STONE_SLAB_DAMAGE_112: Record<string, number> = {
+  stone: 0, sandstone: 1, wood_old: 2, cobblestone: 3, brick: 4, stone_brick: 5, nether_brick: 6, quartz: 7,
+};
+const STONEBRICK_DAMAGE_112: Record<string, number> = {
+  stonebrick: 0, mossy_stonebrick: 1, cracked_stonebrick: 2, chiseled_stonebrick: 3,
+};
+const PRISMARINE_DAMAGE_112: Record<string, number> = {
+  prismarine: 0, prismarine_bricks: 1, dark_prismarine: 2,
+};
+const SANDSTONE_DAMAGE_112: Record<string, number> = {
+  sandstone: 0, chiseled_sandstone: 1, smooth_sandstone: 2,
+};
+const QUARTZ_DAMAGE_112: Record<string, number> = {
+  default: 0, chiseled: 1, lines_y: 2, lines_x: 2, lines_z: 2,
+};
+
+function colorToDamage112(color?: string): number {
+  if (!color) return 0;
+  const c = color === 'light_gray' ? 'silver' : color;
+  const idx = (COLORS_112 as readonly string[]).indexOf(c);
+  return idx >= 0 ? idx : 0;
+}
+
 /**
- * Computes material counts (grouped by 1.12.2 variant/color where relevant, ignoring orientation/connections).
+ * Computes material counts (grouped by 1.12.2 variant/color where relevant, merging double slabs
+ * into single slabs as +2, and resolving exact 1.12.2 iconItemId + iconDamage).
  */
 export function computeMaterialList(schem: Schematic, slice?: SliceBounds): MaterialEntry[] {
   const { width, height, length, blocks, palette, regionIndex, regions } = schem;
@@ -432,7 +467,10 @@ export function computeMaterialList(schem: Schematic, slice?: SliceBounds): Mate
   const minZ = slice ? Math.max(0, slice.minZ) : 0;
   const maxZ = slice ? Math.min(length - 1, slice.maxZ) : length - 1;
 
-  const counts = new Map<string, { blockId: string; variantLabel: string; count: number }>();
+  const counts = new Map<
+    string,
+    { blockId: string; iconItemId: string; iconDamage: number; variantLabel: string; count: number }
+  >();
 
   for (let y = minY; y <= maxY; y++) {
     for (let z = minZ; z <= maxZ; z++) {
@@ -451,66 +489,122 @@ export function computeMaterialList(schem: Schematic, slice?: SliceBounds): Mate
 
         const color = st.properties.color;
         const variant = st.properties.variant || st.properties.type;
-        let groupKey = st.name;
-        let label = formatNiceName(st.name);
+
+        // Merge double slabs into their corresponding single slab material (+2 count)
+        let normShort = s;
+        let addCount = 1;
+        if (s === 'double_stone_slab') {
+          normShort = 'stone_slab';
+          addCount = 2;
+        } else if (s === 'double_wooden_slab') {
+          normShort = 'wooden_slab';
+          addCount = 2;
+        } else if (s === 'double_stone_slab2') {
+          normShort = 'stone_slab2';
+          addCount = 2;
+        } else if (s === 'purpur_double_slab') {
+          normShort = 'purpur_slab';
+          addCount = 2;
+        }
+
+        let normBlockId = `minecraft:${normShort}`;
+        let groupKey = normBlockId;
+        let iconItemId = normBlockId;
+        let iconDamage = 0;
+        let label = formatNiceName(normBlockId);
 
         if (color) {
-          groupKey = `${st.name}:${color}`;
-          label = `${formatNiceName(color)} ${formatNiceName(st.name)}`;
+          groupKey = `${normBlockId}:${color}`;
+          iconDamage = colorToDamage112(color);
+          label = `${formatNiceName(color)} ${formatNiceName(normBlockId)}`;
         } else if (
           variant &&
-          (s === 'stone' ||
-            s === 'dirt' ||
-            s === 'sand' ||
-            s === 'planks' ||
-            s === 'log' ||
-            s === 'log2' ||
-            s === 'leaves' ||
-            s === 'leaves2' ||
-            s === 'stone_slab' ||
-            s === 'double_stone_slab' ||
-            s === 'wooden_slab' ||
-            s === 'double_wooden_slab' ||
-            s === 'stonebrick' ||
-            s === 'prismarine' ||
-            s === 'sandstone' ||
-            s === 'red_sandstone' ||
-            s === 'quartz_block' ||
-            s === 'red_flower' ||
-            s === 'tallgrass' ||
-            s === 'double_plant')
+          (normShort === 'stone' ||
+            normShort === 'dirt' ||
+            normShort === 'sand' ||
+            normShort === 'planks' ||
+            normShort === 'log' ||
+            normShort === 'log2' ||
+            normShort === 'leaves' ||
+            normShort === 'leaves2' ||
+            normShort === 'stone_slab' ||
+            normShort === 'wooden_slab' ||
+            normShort === 'stonebrick' ||
+            normShort === 'prismarine' ||
+            normShort === 'sandstone' ||
+            normShort === 'red_sandstone' ||
+            normShort === 'quartz_block' ||
+            normShort === 'red_flower' ||
+            normShort === 'tallgrass' ||
+            normShort === 'double_plant')
         ) {
-          groupKey = `${st.name}:${variant}`;
-          label = `${formatNiceName(variant)} (${formatNiceName(st.name)})`;
+          groupKey = `${normBlockId}:${variant}`;
+          label = `${formatNiceName(variant)} (${formatNiceName(normBlockId)})`;
+          if (normShort === 'stone') iconDamage = STONE_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'dirt') iconDamage = DIRT_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'sand') iconDamage = variant === 'red_sand' ? 1 : 0;
+          else if (normShort === 'planks' || normShort === 'wooden_slab') iconDamage = WOOD_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'log' || normShort === 'leaves') iconDamage = (WOOD_DAMAGE_112[variant] ?? 0) & 3;
+          else if (normShort === 'log2' || normShort === 'leaves2') iconDamage = variant === 'dark_oak' ? 1 : 0;
+          else if (normShort === 'stone_slab') iconDamage = STONE_SLAB_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'stonebrick') iconDamage = STONEBRICK_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'prismarine') iconDamage = PRISMARINE_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'sandstone' || normShort === 'red_sandstone') iconDamage = SANDSTONE_DAMAGE_112[variant] ?? 0;
+          else if (normShort === 'quartz_block') iconDamage = QUARTZ_DAMAGE_112[variant] ?? 0;
         }
 
-        // Normalize powered/unpowered redstone variants into their item form
-        if (s === 'powered_repeater' || s === 'unpowered_repeater') {
+        // Normalize powered/unpowered/wall/standing block states into their item form
+        if (normShort === 'powered_repeater' || normShort === 'unpowered_repeater') {
           groupKey = 'minecraft:repeater';
+          iconItemId = 'minecraft:repeater';
           label = 'Redstone Repeater';
-        } else if (s === 'powered_comparator' || s === 'unpowered_comparator') {
+        } else if (normShort === 'powered_comparator' || normShort === 'unpowered_comparator') {
           groupKey = 'minecraft:comparator';
+          iconItemId = 'minecraft:comparator';
           label = 'Redstone Comparator';
-        } else if (s === 'unlit_redstone_torch' || s === 'redstone_torch') {
+        } else if (normShort === 'unlit_redstone_torch' || normShort === 'redstone_torch') {
           groupKey = 'minecraft:redstone_torch';
+          iconItemId = 'minecraft:redstone_torch';
           label = 'Redstone Torch';
-        } else if (s === 'lit_redstone_lamp') {
+        } else if (normShort === 'lit_redstone_lamp') {
           groupKey = 'minecraft:redstone_lamp';
+          iconItemId = 'minecraft:redstone_lamp';
           label = 'Redstone Lamp';
-        } else if (s === 'lit_furnace') {
+        } else if (normShort === 'lit_furnace') {
           groupKey = 'minecraft:furnace';
+          iconItemId = 'minecraft:furnace';
           label = 'Furnace';
-        } else if (s === 'redstone_wire') {
+        } else if (normShort === 'redstone_wire') {
           groupKey = 'minecraft:redstone';
+          iconItemId = 'minecraft:redstone';
           label = 'Redstone Dust';
+        } else if (normShort === 'standing_sign' || normShort === 'wall_sign') {
+          groupKey = 'minecraft:sign';
+          iconItemId = 'minecraft:sign';
+          label = 'Sign';
+        } else if (normShort === 'standing_banner' || normShort === 'wall_banner') {
+          groupKey = 'minecraft:banner';
+          iconItemId = 'minecraft:banner';
+          label = 'Banner';
+        } else if (normShort === 'daylight_detector_inverted') {
+          groupKey = 'minecraft:daylight_detector';
+          iconItemId = 'minecraft:daylight_detector';
+          label = 'Daylight Sensor';
+        } else if (normShort === 'flowing_water' || normShort === 'water') {
+          groupKey = 'minecraft:water';
+          iconItemId = 'minecraft:water_bucket';
+          label = 'Water';
+        } else if (normShort === 'flowing_lava' || normShort === 'lava') {
+          groupKey = 'minecraft:lava';
+          iconItemId = 'minecraft:lava_bucket';
+          label = 'Lava';
         }
 
-        const addCount = s.startsWith('double_') ? 2 : 1;
         const entry = counts.get(groupKey);
         if (entry) {
           entry.count += addCount;
         } else {
-          counts.set(groupKey, { blockId: st.name, variantLabel: label, count: addCount });
+          counts.set(groupKey, { blockId: st.name, iconItemId, iconDamage, variantLabel: label, count: addCount });
         }
       }
     }
@@ -525,13 +619,15 @@ export function computeMaterialList(schem: Schematic, slice?: SliceBounds): Mate
       const parts: string[] = [];
       if (sb > 0) parts.push(`${sb} SB`);
       if (st > 0) parts.push(`${st}×64`);
-      if (rem > 0 || parts.length === 0) parts.push(`${rem}`);
+      if (rem > 0) parts.push(`${rem}`);
       return {
         key,
         blockId: v.blockId,
+        iconItemId: v.iconItemId,
+        iconDamage: v.iconDamage,
         variantLabel: v.variantLabel,
         count: v.count,
-        stacks: parts.join(' + '),
+        stacks: v.count >= 64 ? parts.join(' + ') : '',
       };
     })
     .sort((a, b) => b.count - a.count);
