@@ -55,7 +55,7 @@ Available MCP tools:
 - `inspect_schematic` — dimensions, regions, materials, containers, signs, entities
 - `list_inventories` — slot contents, nested shulkers, enchantments, comparator SS (0–15)
 - `query_blocks` — coordinate lookup, block search, top-down ASCII layer maps
-- `render_schematic` — single angle / slice / cutaway PNG (saves to disk + returns inline image); `redstone_tweaks: true` uses the Redstone Tweaks textures
+- `render_schematic` — single angle / slice / cutaway PNG (saves to disk + returns inline image); `redstone_tweaks: true` uses the Redstone Tweaks textures; `transparent: true` with `show_grid: false` and `show_axes: false` gives only the build on a transparent background
 - `render_contact_sheet` — labeled 2×2 overview PNG with axis legend; also accepts `redstone_tweaks`
 - `render_inventories` — Minecraft-style inventory grid PNG
 

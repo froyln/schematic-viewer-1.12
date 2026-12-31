@@ -95,6 +95,9 @@ const TOOLS = [
           description: 'Specific [x,y,z] coordinates to highlight in cyan',
         },
         redstone_tweaks: { type: 'boolean', description: 'Use the Xekr Redstone Tweaks 1.12 textures (power numbers, clearer components; default: false)' },
+        transparent: { type: 'boolean', description: 'Transparent PNG background (default: false). Set show_grid and show_axes to false to keep only the build' },
+        show_grid: { type: 'boolean', description: 'Draw the floor grid (default: true)' },
+        show_axes: { type: 'boolean', description: 'Draw the X/Y/Z axis lines (default: true)' },
         renderer: { type: 'string', enum: ['webgl', 'software2d'], description: 'Rendering backend (default: webgl)' },
         include_image: { type: 'boolean', description: 'Include inline base64 PNG image in MCP response (default: true)' },
       },
@@ -288,6 +291,10 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         ? (args.highlights as number[][]).map((h) => [h[0], h[1], h[2]] as [number, number, number])
         : undefined,
       redstoneTweaks: args.redstone_tweaks === true,
+      // Contact sheets always keep their solid background, grid and axis legend.
+      transparent: !isSheet && args.transparent === true,
+      showGrid: isSheet || args.show_grid !== false,
+      showAxes: isSheet || args.show_axes !== false,
       renderer: (args.renderer as BackendMode | undefined) ?? 'webgl',
       sheet: isSheet,
       views: Array.isArray(args.views) ? (args.views as CameraPreset[]) : undefined,
