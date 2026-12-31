@@ -116,13 +116,13 @@ export class InventoryModalController {
     this.backBtn.classList.toggle('hidden', this.stack.length <= 1);
 
     const cols = frame.slotCount === 9 ? 3 : frame.slotCount <= 5 ? frame.slotCount : 9;
-    this.gridEl.style.gridTemplateColumns = `repeat(${cols}, 42px)`;
+    this.gridEl.style.gridTemplateColumns = `repeat(${cols}, var(--mc-slot, 42px))`;
     this.gridEl.innerHTML = '';
 
     // Optional slot role labels (Furnace / Brewing Stand)
     const roleLabels = SLOT_ROLE_LABELS[frame.kind];
     if (roleLabels && roleLabels.length === frame.slotCount) {
-      this.labelsEl.style.gridTemplateColumns = `repeat(${cols}, 42px)`;
+      this.labelsEl.style.gridTemplateColumns = `repeat(${cols}, var(--mc-slot, 42px))`;
       this.labelsEl.innerHTML = roleLabels.map((l) => `<span>${l}</span>`).join('');
       this.labelsEl.classList.remove('hidden');
     } else {

@@ -8,7 +8,6 @@ import {
   getBlockAt,
   loadSchematicFromBytes,
   shortName,
-  stateKey,
   voxelIndex,
   type ContainerInventory,
   type LoadedSchematic,
@@ -134,10 +133,17 @@ function updateBackendUI(mode: BackendMode, fallbackReason?: string): void {
   }
 }
 
+function formatDisplayState(state: { name: string; properties: Record<string, string> }): string {
+  const keys = Object.keys(state.properties).filter((k) => !k.startsWith('__'));
+  if (keys.length === 0) return state.name;
+  keys.sort();
+  return `${state.name}[${keys.map((k) => `${k}=${state.properties[k]}`).join(',')}]`;
+}
+
 function updateCompass(yawRad: number): void {
-  // yaw=PI looks toward +Z (South) from North; yaw=0 looks toward -Z (North) from South
+  // At yaw=0 camera is South looking North (-Z up, +X right); at yaw=+90deg camera is East looking West (-X up, -Z right) -> rotate(+deg)
   const deg = (yawRad * 180) / Math.PI;
-  compassRingEl.style.transform = `rotate(${(-deg).toFixed(1)}deg)`;
+  compassRingEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
   const norm = (((deg % 360) + 360) % 360);
   const dirs = ['S', 'SE', 'E', 'NE', 'N', 'NW', 'W', 'SW'];
   compassLabelEl.textContent = dirs[Math.round(norm / 45) % 8];
@@ -183,6 +189,12 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
   currentLoaded = loaded;
   highlightedMaterialKey = null;
   invVisibleLimit = INV_PAGE_SIZE;
+  // Reset search & filter state so switching schematics never shows an unexpectedly empty list
+  invSearchEl.value = '';
+  matSearchEl.value = '';
+  invFilledOnly = false;
+  btnInvNonEmpty.classList.remove('active');
+  btnInvNonEmpty.setAttribute('aria-pressed', 'false');
   if (demoValue !== undefined) {
     demoSelectEl.value = demoValue;
   }
@@ -224,7 +236,7 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
       cb.checked = r.enabled;
       cb.addEventListener('change', () => {
         engine?.setRegionEnabled(idx, cb.checked);
-        renderMaterialsList();
+        refreshMaterialHighlightAndList();
       });
       row.appendChild(cb);
       row.appendChild(document.createTextNode(`${r.name} (${r.size.join('×')})`));
@@ -257,7 +269,15 @@ function setLayerMode(mode: 'range' | 'below' | 'single', applySlice = true): vo
     engine.setSlice({ minY: y, maxY: y });
   }
   updateSliceLabels();
-  renderMaterialsList();
+  refreshMaterialHighlightAndList();
+}
+
+function refreshMaterialHighlightAndList(): void {
+  if (highlightedMaterialKey) {
+    highlightMaterialIn3D(highlightedMaterialKey);
+  } else {
+    renderMaterialsList();
+  }
 }
 
 function updateSliceLabels(): void {
@@ -429,6 +449,12 @@ function highlightMaterialIn3D(matKey: string | null): void {
 
   const s = currentLoaded.schematic;
   const sl = engine.getSlice();
+  const hiddenSet = new Set(
+    hideBlocksInput.value
+      .split(',')
+      .map((x) => x.trim().toLowerCase())
+      .filter(Boolean)
+  );
   const [targetBlock, targetSub] = matKey.split(':').length === 3
     ? [`${matKey.split(':')[0]}:${matKey.split(':')[1]}`, matKey.split(':')[2]]
     : [matKey, undefined];
@@ -446,6 +472,7 @@ function highlightMaterialIn3D(matKey: string | null): void {
         if (s.regionIndex && !s.regions[s.regionIndex[idx]]?.enabled) continue;
         const st = s.palette[pIdx];
         const sn = shortName(st.name);
+        if (hiddenSet.size > 0 && (hiddenSet.has(st.name) || hiddenSet.has(sn))) continue;
 
         let matched = sn === targetShort;
         if (!matched) {
@@ -473,6 +500,9 @@ function highlightMaterialIn3D(matKey: string | null): void {
     }
   }
 
+  if (positions.length === 0) {
+    highlightedMaterialKey = null;
+  }
   engine.setOverlayOptions({ customHighlights: positions });
   renderMaterialsList();
 }
@@ -648,6 +678,9 @@ function syncHiddenFromInput(): void {
     .map((x) => x.trim().toLowerCase())
     .filter(Boolean);
   engine?.setHiddenBlocks(items);
+  if (highlightedMaterialKey) {
+    highlightMaterialIn3D(highlightedMaterialKey);
+  }
 }
 
 function wireUI(): void {
@@ -834,7 +867,7 @@ function wireUI(): void {
       engine.setSlice({ minY: clamped, maxY: clamped });
     }
     updateSliceLabels();
-    renderMaterialsList();
+    refreshMaterialHighlightAndList();
   };
 
   document.getElementById('layer-mode-range')!.addEventListener('click', () => setLayerMode('range', true));
@@ -890,7 +923,7 @@ function wireUI(): void {
     const maxZ = Math.max(Number(sliderMinZ.value), Number(sliderMaxZ.value));
     engine.setSlice(layerMode === 'range' ? { minX, maxX, minY, maxY, minZ, maxZ } : { minX, maxX, minZ, maxZ });
     updateSliceLabels();
-    renderMaterialsList();
+    refreshMaterialHighlightAndList();
   };
 
   for (const s of [sliderMinY, sliderMaxY, sliderMinX, sliderMaxX, sliderMinZ, sliderMaxZ]) {
@@ -904,7 +937,7 @@ function wireUI(): void {
     setLayerMode('range', false);
     engine.setSlice(full);
     syncSlidersToSlice(full);
-    renderMaterialsList();
+    refreshMaterialHighlightAndList();
   });
 
   hideBlocksInput.addEventListener('input', syncHiddenFromInput);
@@ -950,6 +983,7 @@ async function init(): Promise<void> {
     {
       onBackendChange: (mode, reason) => updateBackendUI(mode, reason),
       onCameraChange: (yaw) => updateCompass(yaw),
+      isInputBlocked: () => modal.isOpen(),
       onStatsChange: ({ quads, visibleBlocks, buildMs, backend }) => {
         if (!currentLoaded) return;
         const total = currentLoaded.nonAirBlocks;
@@ -970,7 +1004,7 @@ async function init(): Promise<void> {
             ? `<span class="inv-cue">"${escapeHtml(info.signText)}"</span>`
             : '';
         hoverReadoutEl.innerHTML = `<span class="coord-val">${info.x}, ${info.y}, ${info.z}</span>${escapeHtml(
-          stateKey(info.state)
+          formatDisplayState(info.state)
         )}${invCue}`;
       },
       onSelect: (info) => {
@@ -987,6 +1021,12 @@ async function init(): Promise<void> {
 
   updateBackendUI(engine.backendMode, engine.webglFallbackReason);
   wireUI();
+
+  // Start inspector drawer collapsed on narrow mobile viewports so the 3D stage is unobstructed
+  if (!isHeadless && window.innerWidth <= 680) {
+    document.getElementById('sidebar')!.classList.add('hidden');
+    document.getElementById('btn-toggle-sidebar')!.setAttribute('aria-pressed', 'false');
+  }
 
   const fileUrl = params.get('file');
   const preset = (params.get('preset') as CameraPreset | null) ?? 'iso-ne';
@@ -1053,7 +1093,7 @@ window.__SCHEM_VIEWER__ = {
   setSlice(partial) {
     engine!.setSlice(partial);
     syncSlidersToSlice(engine!.getSlice());
-    renderMaterialsList();
+    refreshMaterialHighlightAndList();
     engine!.renderNow();
   },
   setHiddenBlocks(blocks) {
