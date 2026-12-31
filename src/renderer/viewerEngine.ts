@@ -35,7 +35,8 @@ export interface EngineCallbacks {
   onHover?: (info: HoverInfo | null) => void;
   onSelect?: (info: HoverInfo | null) => void;
   onBackendChange?: (mode: BackendMode, fallbackReason?: string) => void;
-  onStatsChange?: (stats: { quads: number; buildMs: number; backend: BackendMode }) => void;
+  onStatsChange?: (stats: { quads: number; visibleBlocks: number; buildMs: number; backend: BackendMode }) => void;
+  onCameraChange?: (yawRad: number) => void;
 }
 
 export class SchematicViewerEngine {
@@ -53,9 +54,11 @@ export class SchematicViewerEngine {
     showAxes: true,
     gridWidth: 8,
     gridLength: 8,
+    gridY: 0,
     highlightContainers: false,
     containerPositions: [],
     customHighlights: [],
+    selectedPos: null,
     hoverPos: null,
     backgroundColor: '#171716',
   };
@@ -159,8 +162,11 @@ export class SchematicViewerEngine {
     this.hiddenBlocks.clear();
     this.overlays.gridWidth = loaded.schematic.width;
     this.overlays.gridLength = loaded.schematic.length;
+    this.overlays.gridY = 0;
     this.overlays.hoverPos = null;
+    this.overlays.selectedPos = null;
     this.overlays.customHighlights = [];
+    this.callbacks.onHover?.(null);
 
     this.inventoryByPos.clear();
     this.inventoryByEntity.clear();
@@ -203,11 +209,16 @@ export class SchematicViewerEngine {
       minZ: clamp(partial.minZ ?? this.slice.minZ, 0, Math.max(0, s.length - 1)),
       maxZ: clamp(partial.maxZ ?? this.slice.maxZ, 0, Math.max(0, s.length - 1)),
     };
+    this.overlays.gridY = this.slice.minY;
+    this.overlays.hoverPos = null;
+    this.callbacks.onHover?.(null);
     this.rebuildGeometry();
   }
 
   setHiddenBlocks(blocks: Iterable<string>): void {
     this.hiddenBlocks = new Set(blocks);
+    this.overlays.hoverPos = null;
+    this.callbacks.onHover?.(null);
     this.rebuildGeometry();
   }
 
@@ -215,11 +226,18 @@ export class SchematicViewerEngine {
     if (!this.loaded) return;
     if (this.loaded.schematic.regions[index]) {
       this.loaded.schematic.regions[index].enabled = enabled;
+      this.overlays.hoverPos = null;
+      this.callbacks.onHover?.(null);
       this.rebuildGeometry();
     }
   }
 
-  setOverlayOptions(opts: Partial<Pick<RenderOverlays, 'showGrid' | 'showAxes' | 'highlightContainers' | 'customHighlights' | 'backgroundColor'>>): void {
+  setSelectedPos(pos: [number, number, number] | null): void {
+    this.overlays.selectedPos = pos;
+    this.dirty = true;
+  }
+
+  setOverlayOptions(opts: Partial<Pick<RenderOverlays, 'showGrid' | 'showAxes' | 'highlightContainers' | 'customHighlights' | 'selectedPos' | 'backgroundColor'>>): void {
     Object.assign(this.overlays, opts);
     this.dirty = true;
   }
@@ -257,7 +275,8 @@ export class SchematicViewerEngine {
     this.camera.target.set(x + 0.5, y + 0.5, z + 0.5);
     this.camera.distance = distance;
     this.camera.syncCameras();
-    this.overlays.customHighlights = [[Math.floor(x), Math.floor(y), Math.floor(z)]];
+    this.overlays.selectedPos = [Math.floor(x), Math.floor(y), Math.floor(z)];
+    this.callbacks.onCameraChange?.(this.camera.yaw);
     this.dirty = true;
   }
 
@@ -271,6 +290,7 @@ export class SchematicViewerEngine {
     this.backend.setGeometry(this.geom);
     this.callbacks.onStatsChange?.({
       quads: this.geom.totalQuads,
+      visibleBlocks: this.geom.visibleBlocks,
       buildMs: this.geom.buildMs,
       backend: this.backend.kind,
     });
@@ -279,6 +299,7 @@ export class SchematicViewerEngine {
 
   renderNow(): void {
     this.backend.render(this.camera.activeCamera, this.overlays);
+    this.callbacks.onCameraChange?.(this.camera.yaw);
     this.dirty = false;
   }
 
@@ -452,6 +473,8 @@ export class SchematicViewerEngine {
     canvas.addEventListener('pointerup', (e) => {
       if (this.dragging && !this.dragMoved && e.button === 0) {
         const info = this.pickAtClient(e.clientX, e.clientY);
+        this.overlays.selectedPos = info ? [info.x, info.y, info.z] : null;
+        this.dirty = true;
         this.callbacks.onSelect?.(info);
       }
       this.dragging = null;
