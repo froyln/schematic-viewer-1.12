@@ -21,7 +21,7 @@ export interface LayerBuffers {
 export interface SoftwareQuad {
   /** 12 floats: x0,y0,z0, x1,y1,z1, x2,y2,z2, x3,y3,z3 */
   v: [number, number, number, number, number, number, number, number, number, number, number, number];
-  /** Centroid [cx, cy, cz] for fast depth sorting */
+  /** Centroid [cx, cy, cz] for exact voxel painter's sorting */
   cx: number;
   cy: number;
   cz: number;
@@ -37,8 +37,8 @@ export interface SoftwareQuad {
   b: number;
   /** Alpha layer */
   layer: RenderLayer;
-  /** Tint key for Canvas2D tint cache */
-  tintHex: string;
+  /** True only for thin cutout planes (flowers, tallgrass, rails, dust) that should not be backface-culled */
+  doubleSided: boolean;
 }
 
 export interface BuiltSceneGeometry {
@@ -271,7 +271,7 @@ export function buildSchematicGeometry(
         g: quad.tint[1] * shade,
         b: quad.tint[2] * shade,
         layer: quad.layer,
-        tintHex: rgbToHex(quad.tint[0], quad.tint[1], quad.tint[2]),
+        doubleSided: quad.layer === 'cutout' && !quad.cullface,
       });
     }
   };

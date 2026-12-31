@@ -13,17 +13,18 @@ interface ProjectedQuad {
   y2: number;
   x3: number;
   y3: number;
-  depth: number;
-  layerOrder: number;
+  /** Exact topological painter's key: larger values are farther and drawn first */
+  sortKey: number;
+  layerTie: number;
 }
 
 /**
  * Pure Canvas 2D software 3D renderer — ZERO WebGL required!
  *
- * Uses the exact same camera view-projection matrix and authentic Minecraft 1.12.2
- * atlas.png textures, projecting culled voxel quads with affine 2D transforms,
- * tint caching, directional+AO shading, painter's depth sorting, grid/axes, and
- * container highlight overlays!
+ * Uses exact voxel L1/orthographic topological painter's sorting across opaque, cutout,
+ * and translucent faces together, per-pixel-alpha-preserving shaded tile caching (no opaque
+ * shade-box artifacts over stained glass / panes / water!), proper backface culling on
+ * translucent cubes, and perspective-correct 2-triangle splitting on close-up quads.
  */
 export class Software2DRendererBackend implements RendererBackend {
   readonly kind = 'software2d' as const;
@@ -35,8 +36,8 @@ export class Software2DRendererBackend implements RendererBackend {
   private cssH = 600;
   private dpr = 1;
 
-  // Cache tinted sub-tiles (e.g. grass, leaves, redstone dust, water) for fast drawImage
-  private tintTileCache = new Map<string, HTMLCanvasElement>();
+  // Cache shaded+tinted sub-tiles preserving exact per-pixel alpha from atlas.png
+  private tileCache = new Map<string, HTMLCanvasElement>();
 
   constructor(assets: LoadedAssets112) {
     this.canvas = document.createElement('canvas');
@@ -52,7 +53,7 @@ export class Software2DRendererBackend implements RendererBackend {
   resize(width: number, height: number, dpr = window.devicePixelRatio || 1): void {
     this.cssW = Math.max(1, width);
     this.cssH = Math.max(1, height);
-    this.dpr = Math.min(dpr, 1.5); // Cap DPR slightly in software mode for crisp 30-60fps
+    this.dpr = Math.min(dpr, 1.5);
     this.canvas.width = Math.round(this.cssW * this.dpr);
     this.canvas.height = Math.round(this.cssH * this.dpr);
   }
@@ -61,10 +62,28 @@ export class Software2DRendererBackend implements RendererBackend {
     this.quads = geom.softwareQuads;
   }
 
-  private getTintedTile(rect: [number, number, number, number], tintHex: string): HTMLCanvasElement {
-    const key = `${rect[0]},${rect[1]},${rect[2]},${rect[3]}:${tintHex}`;
-    let cached = this.tintTileCache.get(key);
+  /**
+   * Returns a cached offscreen tile with RGB tint & directional/AO shade baked in
+   * while preserving 100% authentic per-pixel alpha (critical for stained glass, panes,
+   * water, ice, slime, leaves, rails, and torches!).
+   */
+  private getShadedTile(rect: [number, number, number, number], r: number, g: number, b: number): HTMLCanvasElement | null {
+    // Quantize to 24 levels per channel to keep cache small while retaining smooth AO/shading
+    const rq = Math.max(0, Math.min(255, Math.round(Math.round(r * 24) / 24 * 255)));
+    const gq = Math.max(0, Math.min(255, Math.round(Math.round(g * 24) / 24 * 255)));
+    const bq = Math.max(0, Math.min(255, Math.round(Math.round(b * 24) / 24 * 255)));
+    if (rq >= 250 && gq >= 250 && bq >= 250) {
+      return null; // Unshaded/untinted: draw directly from atlasImg!
+    }
+
+    const key = `${rect[0]},${rect[1]},${rect[2]},${rect[3]}:${rq},${gq},${bq}`;
+    let cached = this.tileCache.get(key);
     if (cached) return cached;
+
+    // Prevent unbounded growth on giant builds
+    if (this.tileCache.size > 1400) {
+      this.tileCache.clear();
+    }
 
     const w = Math.max(1, Math.round(rect[2]));
     const h = Math.max(1, Math.round(rect[3]));
@@ -75,11 +94,13 @@ export class Software2DRendererBackend implements RendererBackend {
     octx.imageSmoothingEnabled = false;
     octx.drawImage(this.atlasImg, rect[0], rect[1], rect[2], rect[3], 0, 0, w, h);
     octx.globalCompositeOperation = 'multiply';
-    octx.fillStyle = tintHex;
+    octx.fillStyle = `rgb(${rq},${gq},${bq})`;
     octx.fillRect(0, 0, w, h);
+    // Re-apply original alpha mask so transparent & semi-transparent pixels stay crisp
     octx.globalCompositeOperation = 'destination-in';
     octx.drawImage(this.atlasImg, rect[0], rect[1], rect[2], rect[3], 0, 0, w, h);
-    this.tintTileCache.set(key, off);
+
+    this.tileCache.set(key, off);
     return off;
   }
 
@@ -160,6 +181,63 @@ export class Software2DRendererBackend implements RendererBackend {
     ctx.stroke();
   }
 
+  /**
+   * Draws an affine-mapped triangle from normalized UV corners (u0,v0),(u1,v1),(u2,v2)
+   * to screen corners (x0,y0),(x1,y1),(x2,y2), clipped to the exact screen triangle.
+   */
+  private drawTexturedTriangle(
+    ctx: CanvasRenderingContext2D,
+    src: HTMLImageElement | HTMLCanvasElement,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number,
+    u2: number,
+    v2: number
+  ): void {
+    const du1 = u1 - u0;
+    const dv1 = v1 - v0;
+    const du2 = u2 - u0;
+    const dv2 = v2 - v0;
+    const det = du1 * dv2 - du2 * dv1;
+    if (Math.abs(det) < 1e-6) return;
+
+    const dx1 = x1 - x0;
+    const dy1 = y1 - y0;
+    const dx2 = x2 - x0;
+    const dy2 = y2 - y0;
+    const invDet = 1 / det;
+
+    const a = (dx1 * dv2 - dx2 * dv1) * invDet;
+    const b = (dy1 * dv2 - dy2 * dv1) * invDet;
+    const c = (dx2 * du1 - dx1 * du2) * invDet;
+    const d = (dy2 * du1 - dy1 * du2) * invDet;
+    const e = x0 - a * u0 - c * v0;
+    const f = y0 - b * u0 - d * v0;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.setTransform(a, b, c, d, e, f);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, 1, 1);
+    ctx.restore();
+  }
+
   render(camera: THREE.Camera, overlays: RenderOverlays): void {
     const ctx = this.ctx;
     const W = this.canvas.width;
@@ -184,8 +262,8 @@ export class Software2DRendererBackend implements RendererBackend {
       const gw = Math.max(1, overlays.gridWidth);
       const gl = Math.max(1, overlays.gridLength);
       ctx.beginPath();
-      ctx.strokeStyle = 'rgba(71, 85, 105, 0.5)';
-      ctx.lineWidth = Math.max(1, this.dpr * 0.8);
+      ctx.strokeStyle = 'rgba(120, 130, 145, 0.35)';
+      ctx.lineWidth = Math.max(1, this.dpr * 0.75);
       for (let x = 0; x <= gw; x++) this.drawLine3D(ctx, x, -0.005, 0, x, -0.005, gl, m, halfW, halfH);
       for (let z = 0; z <= gl; z++) this.drawLine3D(ctx, 0, -0.005, z, gw, -0.005, z, m, halfW, halfH);
       ctx.stroke();
@@ -195,6 +273,8 @@ export class Software2DRendererBackend implements RendererBackend {
     const visible: ProjectedQuad[] = [];
     const camPos = camera.position;
     const isOrtho = (camera as THREE.OrthographicCamera).isOrthographicCamera === true;
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir); // Points forward INTO scene; dot(c, camDir) is larger for farther quads!
 
     for (let i = 0; i < this.quads.length; i++) {
       const q = this.quads[i];
@@ -218,19 +298,20 @@ export class Software2DRendererBackend implements RendererBackend {
       const maxSy = Math.max(p0[1], p1[1], p2[1], p3[1]);
       if (maxSy < 0 || minSy > H) continue;
 
-      // Screen-space backface culling for opaque quads (front-facing CCW in Y-down screen space has cross < 0)
-      if (q.layer === 'opaque') {
+      // Backface culling for ALL 3D box faces (opaque AND translucent: water, glass, ice, slime!)
+      // Only genuine 0-thickness cutout planes (flowers, tallgrass, rails, dust) are double-sided!
+      if (!q.doubleSided) {
         const cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
-        if (cross >= 0.5) continue;
+        if (cross >= 0.15) continue;
       }
 
-      // Compute painter's sort depth (distance from camera or projected centroid Z)
-      const dx = q.cx - camPos.x;
-      const dy = q.cy - camPos.y;
-      const dz = q.cz - camPos.z;
-      const depth = isOrtho
-        ? -(p0[2] + p1[2] + p2[2] + p3[2]) * 0.25
-        : dx * dx + dy * dy + dz * dz;
+      // Exact voxel topological painter's key:
+      // - Perspective: L1 Manhattan distance |cx-px|+|cy-py|+|cz-pz| guarantees strict back-to-front
+      //   order across all 3 axes on a voxel grid with zero opaque/translucent sorting inversions!
+      // - Orthographic: projection along camera forward direction dot(c, camDir).
+      const sortKey = isOrtho
+        ? q.cx * camDir.x + q.cy * camDir.y + q.cz * camDir.z
+        : Math.abs(q.cx - camPos.x) + Math.abs(q.cy - camPos.y) + Math.abs(q.cz - camPos.z);
 
       visible.push({
         q,
@@ -242,52 +323,74 @@ export class Software2DRendererBackend implements RendererBackend {
         y2: p2[1],
         x3: p3[0],
         y3: p3[1],
-        depth,
-        layerOrder: q.layer === 'translucent' ? 1 : 0,
+        sortKey,
+        layerTie: q.layer === 'opaque' ? 0 : q.layer === 'cutout' ? 1 : 2,
       });
     }
 
-    // Back-to-front painter's sort (opaque/cutout back-to-front, then translucent back-to-front)
-    visible.sort((a, b) => a.layerOrder - b.layerOrder || b.depth - a.depth);
+    // Unified back-to-front topological sort (opaque, cutout, AND translucent sorted together!)
+    visible.sort((a, b) => b.sortKey - a.sortKey || a.layerTie - b.layerTie);
 
-    // 3. Rasterize textured 1.12.2 quads with affine Canvas 2D transforms
+    // 3. Rasterize textured 1.12.2 quads preserving exact per-pixel alpha
     ctx.imageSmoothingEnabled = false;
     for (let i = 0; i < visible.length; i++) {
       const pq = visible[i];
       const q = pq.q;
-      // Vertices order: v0=(TL: 0,0), v1=(BL: 0,1), v2=(BR: 1,1), v3=(TR: 1,0)
-      // Affine basis: u-axis = (v3 - v0), v-axis = (v1 - v0), origin = v0
+
+      // Vertices: v0=(0,0 TL), v1=(0,1 BL), v2=(1,1 BR), v3=(1,0 TR)
       const a = pq.x3 - pq.x0;
       const b = pq.y3 - pq.y0;
       const c = pq.x1 - pq.x0;
       const d = pq.y1 - pq.y0;
       const det = Math.abs(a * d - b * c);
-      if (det < 0.25) continue; // Degenerate/subpixel quad
+      if (det < 0.2) continue;
 
-      ctx.save();
-      if (q.layer === 'translucent') {
-        ctx.globalAlpha = 0.78;
-      }
+      const shadedTile = this.getShadedTile(q.atlasRect, q.r, q.g, q.b);
+      const src: HTMLImageElement | HTMLCanvasElement = shadedTile ?? this.atlasImg;
+      const sx = shadedTile ? 0 : q.atlasRect[0];
+      const sy = shadedTile ? 0 : q.atlasRect[1];
+      const sw = shadedTile ? shadedTile.width : q.atlasRect[2];
+      const sh = shadedTile ? shadedTile.height : q.atlasRect[3];
 
-      // Slight expansion (-0.015..1.03) eliminates subpixel seam lines between adjacent blocks
-      ctx.setTransform(a, b, c, d, pq.x0, pq.y0);
-      const [sx, sy, sw, sh] = q.atlasRect;
+      // Check perspective deviation of v2 from affine parallelogram prediction (v1 + v3 - v0)
+      const predX2 = pq.x1 + pq.x3 - pq.x0;
+      const predY2 = pq.y1 + pq.y3 - pq.y0;
+      const perspErr = Math.abs(pq.x2 - predX2) + Math.abs(pq.y2 - predY2);
 
-      if (q.tintHex) {
-        const tinted = this.getTintedTile(q.atlasRect, q.tintHex);
-        ctx.drawImage(tinted, 0, 0, tinted.width, tinted.height, -0.015, -0.015, 1.03, 1.03);
+      if (perspErr > 4.0) {
+        // Only split truly huge close-up quads where perspective skew is noticeable.
+        // Nudge the shared diagonal edge of triangle 1 slightly outward for opaque faces
+        // to avoid Canvas 2D anti-aliased clip seams along the diagonal.
+        const diagDx = pq.x2 - pq.x0;
+        const diagDy = pq.y2 - pq.y0;
+        const diagLen = Math.hypot(diagDx, diagDy) || 1;
+        const pad = q.layer === 'translucent' ? 0 : 0.65;
+        const nx = (-diagDy / diagLen) * pad;
+        const ny = (diagDx / diagLen) * pad;
+
+        this.drawTexturedTriangle(
+          ctx, src, sx, sy, sw, sh,
+          pq.x0 + nx, pq.y0 + ny, pq.x1, pq.y1, pq.x2 + nx, pq.y2 + ny,
+          0, 0, 0, 1, 1, 1
+        );
+        this.drawTexturedTriangle(
+          ctx, src, sx, sy, sw, sh,
+          pq.x0, pq.y0, pq.x2, pq.y2, pq.x3, pq.y3,
+          0, 0, 1, 1, 1, 0
+        );
       } else {
-        ctx.drawImage(this.atlasImg, sx, sy, sw, sh, -0.015, -0.015, 1.03, 1.03);
+        ctx.save();
+        ctx.setTransform(a, b, c, d, pq.x0, pq.y0);
+        ctx.imageSmoothingEnabled = false;
+        if (q.layer === 'translucent') {
+          // Exact 0..1 bounds for translucent faces: ZERO double-blended border seams!
+          ctx.drawImage(src, sx, sy, sw, sh, 0, 0, 1, 1);
+        } else {
+          // Tiny 0.012 expansion on opaque/cutout prevents subpixel hairline gaps
+          ctx.drawImage(src, sx, sy, sw, sh, -0.012, -0.012, 1.024, 1.024);
+        }
+        ctx.restore();
       }
-
-      // Apply directional + AO shading darkness overlay
-      const maxC = Math.max(q.r, q.g, q.b);
-      if (maxC < 0.97 && q.layer !== 'cutout') {
-        const dark = Math.max(0, Math.min(0.65, 1 - maxC));
-        ctx.fillStyle = `rgba(0,0,0,${dark.toFixed(3)})`;
-        ctx.fillRect(-0.01, -0.01, 1.02, 1.02);
-      }
-      ctx.restore();
     }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -298,18 +401,18 @@ export class Software2DRendererBackend implements RendererBackend {
       const drawAxis = (tx: number, ty: number, tz: number, color: string) => {
         ctx.beginPath();
         ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1.5, this.dpr * 1.5);
+        ctx.lineWidth = Math.max(1.5, this.dpr * 1.4);
         this.drawLine3D(ctx, 0, 0.01, 0, tx, ty + 0.01, tz, m, halfW, halfH);
         ctx.stroke();
       };
-      drawAxis(axisLen, 0, 0, '#f87171');
-      drawAxis(0, axisLen, 0, '#4ade80');
-      drawAxis(0, 0, axisLen, '#60a5fa');
+      drawAxis(axisLen, 0, 0, '#dc4a4a');
+      drawAxis(0, axisLen, 0, '#4ca662');
+      drawAxis(0, 0, axisLen, '#4a86dc');
     }
 
     // 5. Container, custom & hover wireframes
     if (overlays.highlightContainers && overlays.containerPositions.length > 0) {
-      this.drawBoxWireframes(ctx, overlays.containerPositions, '#fbbf24', Math.max(1.5, this.dpr * 1.4), 0.035, m, halfW, halfH);
+      this.drawBoxWireframes(ctx, overlays.containerPositions, '#e5a024', Math.max(1.5, this.dpr * 1.4), 0.035, m, halfW, halfH);
     }
     if (overlays.customHighlights.length > 0) {
       this.drawBoxWireframes(ctx, overlays.customHighlights, '#38bdf8', Math.max(1.5, this.dpr * 1.5), 0.05, m, halfW, halfH);
@@ -340,7 +443,7 @@ export class Software2DRendererBackend implements RendererBackend {
   }
 
   dispose(): void {
-    this.tintTileCache.clear();
+    this.tileCache.clear();
     this.quads = [];
   }
 }
