@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-cli/
+.cache/
+public/assets-1.12/
+*.png
+!docs/*.png

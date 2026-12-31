@@ -1,0 +1,37 @@
+{
+  "name": "schematic-viewer-1.12",
+  "version": "1.0.0",
+  "description": "Fast, authentic Minecraft 1.12.2 3D schematic & litematic viewer with inventory inspection, AI CLI, and MCP server",
+  "type": "module",
+  "bin": {
+    "schem112": "./bin/schem112.mjs",
+    "schem112-mcp": "./bin/schem112-mcp.mjs"
+  },
+  "scripts": {
+    "assets": "node scripts/extract-1.12-assets.mjs",
+    "dev": "vite",
+    "build": "vite build && npm run build:cli",
+    "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --outfile=dist-cli/cli.mjs --external:playwright --external:playwright-core --external:pngjs && esbuild src/mcp/server.ts --bundle --platform=node --format=esm --outfile=dist-cli/mcp.mjs --external:playwright --external:playwright-core --external:pngjs",
+    "preview": "vite preview",
+    "cli": "node bin/schem112.mjs",
+    "mcp": "node bin/schem112-mcp.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "playwright-core": "^1.51.1",
+    "pngjs": "^7.0.0",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/pngjs": "^6.0.5",
+    "@types/three": "^0.174.0",
+    "adm-zip": "^0.5.16",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.1",
+    "vitest": "^3.0.8"
+  }
+}
