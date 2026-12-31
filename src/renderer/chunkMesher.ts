@@ -47,8 +47,11 @@ export interface BuiltSceneGeometry {
   opaque: LayerBuffers;
   cutout: LayerBuffers;
   translucent: LayerBuffers;
+  /** 3 floats (cx, cy, cz) per translucent quad for dynamic WebGL back-to-front sorting */
+  translucentCentroids: Float32Array;
   softwareQuads: SoftwareQuad[];
   totalQuads: number;
+  visibleBlocks: number;
   buildMs: number;
 }
 
@@ -240,7 +243,9 @@ export function buildSchematicGeometry(
     cutout: new DynamicLayerBuilder(),
     translucent: new DynamicLayerBuilder(),
   };
+  const translucentCentroidsList: number[] = [];
   const softwareQuads: SoftwareQuad[] = [];
+  let visibleBlocks = 0;
 
   const emitQuad = (
     quad: BakedQuad,
@@ -250,6 +255,17 @@ export function buildSchematicGeometry(
     aoShades: [number, number, number, number]
   ) => {
     builders[quad.layer].pushQuad(quad, wx, wy, wz, aoShades);
+    if (quad.layer === 'translucent') {
+      const v0 = quad.verts[0];
+      const v1 = quad.verts[1];
+      const v2 = quad.verts[2];
+      const v3 = quad.verts[3];
+      translucentCentroidsList.push(
+        wx + (v0[0] + v1[0] + v2[0] + v3[0]) * 0.25,
+        wy + (v0[1] + v1[1] + v2[1] + v3[1]) * 0.25,
+        wz + (v0[2] + v1[2] + v2[2] + v3[2]) * 0.25
+      );
+    }
     if (includeSoftwareQuads) {
       const v0 = quad.verts[0];
       const v1 = quad.verts[1];
@@ -288,6 +304,7 @@ export function buildSchematicGeometry(
         const pIdx = blocks[idx];
         if (pIdx === 0 || palHidden[pIdx]) continue;
         if (regionIndex && !regions[regionIndex[idx]]?.enabled) continue;
+        visibleBlocks++;
 
         const baked = palModels[pIdx];
         if (!baked || baked.quads.length === 0) continue;
@@ -325,16 +342,12 @@ export function buildSchematicGeometry(
     }
   }
 
-  // Emit 3D entity geometry (minecarts, hopper minecarts, chest minecarts, etc.)
+  // Emit 3D entity geometry strictly within active voxel slice bounds
   for (const ent of schem.entities) {
-    if (
-      ent.x < minX - 0.5 ||
-      ent.x > maxX + 1.5 ||
-      ent.y < minY - 0.5 ||
-      ent.y > maxY + 1.5 ||
-      ent.z < minZ - 0.5 ||
-      ent.z > maxZ + 1.5
-    ) {
+    const ex = Math.floor(ent.x);
+    const ey = Math.floor(ent.y);
+    const ez = Math.floor(ent.z);
+    if (ex < minX || ex > maxX || ey < minY || ey > maxY || ez < minZ || ez > maxZ) {
       continue;
     }
     const entQuads = buildEntityQuads112(ent.id, atlas, ent.raw);
@@ -351,8 +364,10 @@ export function buildSchematicGeometry(
     opaque,
     cutout,
     translucent,
+    translucentCentroids: new Float32Array(translucentCentroidsList),
     softwareQuads,
     totalQuads: opaque.quadCount + cutout.quadCount + translucent.quadCount,
+    visibleBlocks,
     buildMs: Math.round((performance.now() - t0) * 100) / 100,
   };
 }

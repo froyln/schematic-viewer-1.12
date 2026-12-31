@@ -108,11 +108,14 @@ export function raycastSchematic(
     }
   }
 
-  // Also test interactive entities (minecarts with chests/hoppers) so clicking them opens their inventory!
+  // Also test interactive entities strictly within active voxel slice bounds
   const hitPt = new THREE.Vector3();
   for (let i = 0; i < schem.entities.length; i++) {
     const ent = schem.entities[i];
-    if (ent.x < minX - 0.5 || ent.x > maxX + 1.5 || ent.y < minY - 0.5 || ent.y > maxY + 1.5 || ent.z < minZ - 0.5 || ent.z > maxZ + 1.5) {
+    const ex = Math.floor(ent.x);
+    const ey = Math.floor(ent.y);
+    const ez = Math.floor(ent.z);
+    if (ex < minX || ex > maxX || ey < minY || ey > maxY || ez < minZ || ez > maxZ) {
       continue;
     }
     const eBox = new THREE.Box3(

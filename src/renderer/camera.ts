@@ -161,6 +161,18 @@ export class UnifiedCameraController {
   }
 
   zoom(factor: number): void {
+    if (this.flyMode) {
+      // Dolly smoothly forward/backward along the look direction instead of ignoring scroll in flyMode
+      const dir = new THREE.Vector3(
+        -Math.sin(this.yaw) * Math.cos(this.pitch),
+        -Math.sin(this.pitch),
+        -Math.cos(this.yaw) * Math.cos(this.pitch)
+      ).normalize();
+      const step = (factor < 1 ? 1 : -1) * Math.max(0.8, this.distance * 0.12);
+      this.flyPosition.addScaledVector(dir, step);
+      this.syncCameras();
+      return;
+    }
     this.distance = Math.max(1.5, Math.min(800, this.distance * factor));
     this.syncCameras();
   }
