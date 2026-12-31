@@ -28,6 +28,7 @@ export interface HoverInfo {
   z: number;
   state: BlockState;
   inventory: ContainerInventory | null;
+  signText?: string;
 }
 
 export interface EngineCallbacks {
@@ -60,9 +61,13 @@ export class SchematicViewerEngine {
   };
 
   private inventoryByPos = new Map<string, ContainerInventory>();
+  private inventoryByEntity = new Map<number, ContainerInventory>();
+  private signByPos = new Map<string, string>();
   private dirty = true;
   private rafId = 0;
   private keysDown = new Set<string>();
+  private onKeyDownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private onKeyUpHandler: ((e: KeyboardEvent) => void) | null = null;
   private dragging: 'orbit' | 'pan' | null = null;
   private dragMoved = false;
   private lastPointer = { x: 0, y: 0 };
@@ -158,12 +163,20 @@ export class SchematicViewerEngine {
     this.overlays.customHighlights = [];
 
     this.inventoryByPos.clear();
+    this.inventoryByEntity.clear();
+    this.signByPos.clear();
     const cPos: Array<[number, number, number]> = [];
     for (const inv of loaded.inventories) {
+      if (inv.isEntity && inv.id.startsWith('entity:')) {
+        this.inventoryByEntity.set(Number(inv.id.slice(7)), inv);
+      }
       for (const p of inv.positions) {
         this.inventoryByPos.set(blockKey(p[0], p[1], p[2]), inv);
         cPos.push(p);
       }
+    }
+    for (const sg of loaded.signs) {
+      this.signByPos.set(blockKey(sg.position[0], sg.position[1], sg.position[2]), sg.lines.filter(Boolean).join(' / '));
     }
     this.overlays.containerPositions = cPos;
 
@@ -382,9 +395,16 @@ export class SchematicViewerEngine {
       this.hiddenBlocks
     );
     if (!hit) return null;
-    const state = getBlockAt(this.loaded.schematic, hit.x, hit.y, hit.z);
-    const inventory = this.inventoryByPos.get(blockKey(hit.x, hit.y, hit.z)) ?? null;
-    return { x: hit.x, y: hit.y, z: hit.z, state, inventory };
+    const state =
+      hit.entityIndex !== undefined
+        ? { name: this.loaded.schematic.entities[hit.entityIndex].id, properties: {} }
+        : getBlockAt(this.loaded.schematic, hit.x, hit.y, hit.z);
+    const inventory =
+      (hit.entityIndex !== undefined ? this.inventoryByEntity.get(hit.entityIndex) : undefined) ??
+      this.inventoryByPos.get(blockKey(hit.x, hit.y, hit.z)) ??
+      null;
+    const signText = this.signByPos.get(blockKey(hit.x, hit.y, hit.z));
+    return { x: hit.x, y: hit.y, z: hit.z, state, inventory, signText };
   }
 
   private bindInputEvents(canvas: HTMLCanvasElement): void {
@@ -450,14 +470,16 @@ export class SchematicViewerEngine {
   }
 
   private bindKeyboardEvents(): void {
-    window.addEventListener('keydown', (e) => {
+    this.onKeyDownHandler = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       this.keysDown.add(e.code);
-    });
-    window.addEventListener('keyup', (e) => {
+    };
+    this.onKeyUpHandler = (e: KeyboardEvent) => {
       this.keysDown.delete(e.code);
-    });
+    };
+    window.addEventListener('keydown', this.onKeyDownHandler);
+    window.addEventListener('keyup', this.onKeyUpHandler);
   }
 
   private startLoop(): void {
@@ -492,6 +514,8 @@ export class SchematicViewerEngine {
 
   dispose(): void {
     cancelAnimationFrame(this.rafId);
+    if (this.onKeyDownHandler) window.removeEventListener('keydown', this.onKeyDownHandler);
+    if (this.onKeyUpHandler) window.removeEventListener('keyup', this.onKeyUpHandler);
     this.resizeObserver.disconnect();
     this.backend.dispose();
   }

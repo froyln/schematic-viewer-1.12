@@ -331,19 +331,35 @@ export class Software2DRendererBackend implements RendererBackend {
     // Unified back-to-front topological sort (opaque, cutout, AND translucent sorted together!)
     visible.sort((a, b) => b.sortKey - a.sortKey || a.layerTie - b.layerTie);
 
-    // 3. Rasterize textured 1.12.2 quads preserving exact per-pixel alpha
+    // 3. Rasterize textured 1.12.2 quads preserving exact per-pixel alpha & UV rotation/flips
     ctx.imageSmoothingEnabled = false;
     for (let i = 0; i < visible.length; i++) {
       const pq = visible[i];
       const q = pq.q;
+      const [u0, v0, u1, v1, u2, v2, u3, v3] = q.uvLocal;
 
-      // Vertices: v0=(0,0 TL), v1=(0,1 BL), v2=(1,1 BR), v3=(1,0 TR)
-      const a = pq.x3 - pq.x0;
-      const b = pq.y3 - pq.y0;
-      const c = pq.x1 - pq.x0;
-      const d = pq.y1 - pq.y0;
-      const det = Math.abs(a * d - b * c);
-      if (det < 0.2) continue;
+      // Solve exact 2D affine matrix mapping (u0,v0)->(x0,y0), (u3,v3)->(x3,y3), (u1,v1)->(x1,y1)
+      const du1 = u3 - u0;
+      const dv1 = v3 - v0;
+      const du2 = u1 - u0;
+      const dv2 = v1 - v0;
+      const uvDet = du1 * dv2 - du2 * dv1;
+      if (Math.abs(uvDet) < 1e-6) continue;
+
+      const dx1 = pq.x3 - pq.x0;
+      const dy1 = pq.y3 - pq.y0;
+      const dx2 = pq.x1 - pq.x0;
+      const dy2 = pq.y1 - pq.y0;
+      const screenArea = Math.abs(dx1 * dy2 - dy1 * dx2);
+      if (screenArea < 0.2) continue;
+
+      const invUvDet = 1 / uvDet;
+      const a = (dx1 * dv2 - dx2 * dv1) * invUvDet;
+      const b = (dy1 * dv2 - dy2 * dv1) * invUvDet;
+      const c = (dx2 * du1 - dx1 * du2) * invUvDet;
+      const d = (dy2 * du1 - dy1 * du2) * invUvDet;
+      const e = pq.x0 - a * u0 - c * v0;
+      const f = pq.y0 - b * u0 - d * v0;
 
       const shadedTile = this.getShadedTile(q.atlasRect, q.r, q.g, q.b);
       const src: HTMLImageElement | HTMLCanvasElement = shadedTile ?? this.atlasImg;
@@ -358,9 +374,6 @@ export class Software2DRendererBackend implements RendererBackend {
       const perspErr = Math.abs(pq.x2 - predX2) + Math.abs(pq.y2 - predY2);
 
       if (perspErr > 4.0) {
-        // Only split truly huge close-up quads where perspective skew is noticeable.
-        // Nudge the shared diagonal edge of triangle 1 slightly outward for opaque faces
-        // to avoid Canvas 2D anti-aliased clip seams along the diagonal.
         const diagDx = pq.x2 - pq.x0;
         const diagDy = pq.y2 - pq.y0;
         const diagLen = Math.hypot(diagDx, diagDy) || 1;
@@ -371,22 +384,20 @@ export class Software2DRendererBackend implements RendererBackend {
         this.drawTexturedTriangle(
           ctx, src, sx, sy, sw, sh,
           pq.x0 + nx, pq.y0 + ny, pq.x1, pq.y1, pq.x2 + nx, pq.y2 + ny,
-          0, 0, 0, 1, 1, 1
+          u0, v0, u1, v1, u2, v2
         );
         this.drawTexturedTriangle(
           ctx, src, sx, sy, sw, sh,
           pq.x0, pq.y0, pq.x2, pq.y2, pq.x3, pq.y3,
-          0, 0, 1, 1, 1, 0
+          u0, v0, u2, v2, u3, v3
         );
       } else {
         ctx.save();
-        ctx.setTransform(a, b, c, d, pq.x0, pq.y0);
+        ctx.setTransform(a, b, c, d, e, f);
         ctx.imageSmoothingEnabled = false;
         if (q.layer === 'translucent') {
-          // Exact 0..1 bounds for translucent faces: ZERO double-blended border seams!
           ctx.drawImage(src, sx, sy, sw, sh, 0, 0, 1, 1);
         } else {
-          // Tiny 0.012 expansion on opaque/cutout prevents subpixel hairline gaps
           ctx.drawImage(src, sx, sy, sw, sh, -0.012, -0.012, 1.024, 1.024);
         }
         ctx.restore();

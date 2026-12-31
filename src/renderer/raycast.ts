@@ -7,6 +7,8 @@ export interface VoxelHit {
   z: number;
   distance: number;
   faceNormal: [number, number, number];
+  /** If the ray hit a container entity (e.g. hopper_minecart) closer than any voxel */
+  entityIndex?: number;
 }
 
 /**
@@ -66,6 +68,8 @@ export function raycastSchematic(
   let tCur = 0;
   const maxSteps = (maxX - minX + maxY - minY + maxZ - minZ + 6) * 2;
 
+  let bestHit: VoxelHit | null = null;
+
   for (let step = 0; step < maxSteps; step++) {
     if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) {
       const idx = voxelIndex(x, y, z, schem.width, schem.length);
@@ -77,7 +81,8 @@ export function raycastSchematic(
           const s = shortName(st.name);
           const isHidden = hiddenBlocks && (hiddenBlocks.has(st.name) || hiddenBlocks.has(s));
           if (!isHidden && s !== 'air' && s !== 'barrier' && s !== 'structure_void') {
-            return { x, y, z, distance: tStart + tCur, faceNormal: lastNormal };
+            bestHit = { x, y, z, distance: tStart + tCur, faceNormal: lastNormal };
+            break;
           }
         }
       }
@@ -103,5 +108,31 @@ export function raycastSchematic(
     }
   }
 
-  return null;
+  // Also test interactive entities (minecarts with chests/hoppers) so clicking them opens their inventory!
+  const hitPt = new THREE.Vector3();
+  for (let i = 0; i < schem.entities.length; i++) {
+    const ent = schem.entities[i];
+    if (ent.x < minX - 0.5 || ent.x > maxX + 1.5 || ent.y < minY - 0.5 || ent.y > maxY + 1.5 || ent.z < minZ - 0.5 || ent.z > maxZ + 1.5) {
+      continue;
+    }
+    const eBox = new THREE.Box3(
+      new THREE.Vector3(ent.x - 0.5, ent.y, ent.z - 0.5),
+      new THREE.Vector3(ent.x + 0.5, ent.y + 0.9, ent.z + 0.5)
+    );
+    if (raycaster.ray.intersectBox(eBox, hitPt)) {
+      const dist = origin.distanceTo(hitPt);
+      if (!bestHit || dist < bestHit.distance + 0.15) {
+        bestHit = {
+          x: Math.floor(ent.x),
+          y: Math.floor(ent.y),
+          z: Math.floor(ent.z),
+          distance: dist,
+          faceNormal: [0, 1, 0],
+          entityIndex: i,
+        };
+      }
+    }
+  }
+
+  return bestHit;
 }

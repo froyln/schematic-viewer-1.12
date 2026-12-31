@@ -134,7 +134,7 @@ export class WebGLRendererBackend implements RendererBackend {
       vertexColors: true,
       transparent: true,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     });
 
     this.gridGroup = new THREE.Group();
@@ -185,8 +185,17 @@ export class WebGLRendererBackend implements RendererBackend {
     const gridKey = `${overlays.gridWidth}x${overlays.gridLength}`;
     if (gridKey !== this.lastGridKey) {
       this.lastGridKey = gridKey;
-      this.gridGroup.clear();
-      this.axesGroup.clear();
+      const disposeGroupChildren = (grp: THREE.Group) => {
+        for (const child of grp.children) {
+          const obj = child as THREE.Line;
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material?.dispose();
+        }
+        grp.clear();
+      };
+      disposeGroupChildren(this.gridGroup);
+      disposeGroupChildren(this.axesGroup);
 
       const w = Math.max(1, overlays.gridWidth);
       const l = Math.max(1, overlays.gridLength);
