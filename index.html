@@ -3,194 +3,242 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Schematic Viewer 1.12 — Fast Minecraft 1.12.2 Schematic &amp; Litematic 3D Viewer</title>
+    <title>schem112 — Minecraft 1.12.2 Schematic &amp; Litematic Viewer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <div id="app" class="app-shell">
       <header class="topbar" id="topbar">
-        <div class="brand">
-          <span class="brand-cube"></span>
-          <strong>Schem112</strong>
-          <span class="pill pill-accent">1.12.2 Native</span>
-          <span id="backend-badge" class="pill pill-muted" title="Active renderer backend">WebGL</span>
-        </div>
+        <div class="topbar-left">
+          <span class="wordmark">schem112</span>
+          <span class="v-rule"></span>
 
-        <div class="toolbar-group">
-          <label class="btn btn-primary" for="file-input">
-            Open File
+          <label class="ctrl-btn ctrl-primary" for="file-input">
+            Open file
             <input id="file-input" type="file" accept=".schematic,.litematic,.schem" hidden />
           </label>
-          <select id="demo-select" class="select-ctrl" title="Load built-in 1.12.2 demo">
-            <option value="schematic">Demo: 1.12 Sorter (.schematic)</option>
-            <option value="litematic">Demo: 1.12 Negative-Size (.litematic)</option>
+
+          <select id="demo-select" class="ctrl-select" aria-label="Built-in 1.12.2 demo">
+            <option value="schematic">Demo: 1.12 sorter (.schematic)</option>
+            <option value="litematic">Demo: 1.12 negative-size (.litematic)</option>
           </select>
+
+          <span class="v-rule hide-sm"></span>
+
+          <div class="doc-meta hide-sm">
+            <span id="schem-title" class="doc-name">Loading 1.12.2 assets…</span>
+            <span id="schem-dims" class="doc-dims"></span>
+          </div>
         </div>
 
-        <div class="toolbar-group">
-          <button class="btn" data-preset="iso-ne" title="North-East Isometric">NE</button>
-          <button class="btn" data-preset="iso-sw" title="South-West Isometric">SW</button>
-          <button class="btn" data-preset="front" title="Front (-Z)">Front</button>
-          <button class="btn" data-preset="top" title="Top (+Y)">Top</button>
-          <button class="btn" id="btn-ortho" title="Toggle Orthographic projection">Ortho</button>
-        </div>
+        <div class="topbar-right">
+          <div class="seg-group" role="group" aria-label="Renderer backend">
+            <button id="btn-mode-webgl" class="seg-btn active" type="button" title="Hardware WebGL renderer">
+              WebGL
+            </button>
+            <button id="btn-mode-2d" class="seg-btn" type="button" title="Zero-WebGL Software 2D renderer">
+              2D
+            </button>
+          </div>
 
-        <div class="toolbar-group">
-          <button class="btn btn-active" id="btn-grid" title="Toggle ground grid">Grid</button>
-          <button class="btn btn-active" id="btn-axes" title="Toggle +X/+Y/+Z axes">Axes</button>
-          <button class="btn" id="btn-containers" title="Highlight all containers in 3D">Containers</button>
-          <button class="btn" id="btn-renderer" title="Switch between WebGL and Software 2D (No-WebGL) renderer">
-            Mode: WebGL
+          <span class="v-rule"></span>
+
+          <div class="export-group">
+            <button class="ctrl-btn" id="btn-shot" type="button" title="Save current view as PNG">Save PNG</button>
+            <button class="ctrl-btn" id="btn-sheet" type="button" title="Save 4-angle contact sheet PNG">4-View</button>
+          </div>
+
+          <button class="ctrl-btn" id="btn-toggle-sidebar" type="button" aria-pressed="true" title="Toggle inspector panel">
+            Inspector
           </button>
-        </div>
-
-        <div class="toolbar-group">
-          <button class="btn" id="btn-shot" title="Download PNG render">PNG</button>
-          <button class="btn" id="btn-sheet" title="Download 4-angle contact sheet PNG">Sheet</button>
-          <button class="btn" id="btn-toggle-sidebar" title="Toggle inspector sidebar">Panel</button>
         </div>
       </header>
 
       <main class="workspace">
-        <section class="viewport-wrap">
+        <section class="stage-wrap">
           <div id="viewport" class="viewport"></div>
 
-          <div id="stats-hud" class="hud hud-top-left">
-            <div id="schem-title" class="hud-title">Loading 1.12.2 assets…</div>
-            <div id="schem-meta" class="hud-sub"></div>
+          <div id="fallback-banner" class="notice-bar hidden" role="status">
+            <span id="fallback-text"></span>
+            <button id="fallback-dismiss" class="notice-close" type="button" aria-label="Dismiss notice">×</button>
           </div>
 
-          <div id="fallback-banner" class="fallback-banner hidden"></div>
+          <!-- Single centered viewport control dock -->
+          <div class="viewport-dock" id="viewport-dock" role="toolbar" aria-label="Camera and display">
+            <button class="dock-btn" data-preset="iso-ne" type="button" title="North-East isometric">NE</button>
+            <button class="dock-btn" data-preset="iso-sw" type="button" title="South-West isometric">SW</button>
+            <button class="dock-btn" data-preset="front" type="button" title="Front (-Z)">Front</button>
+            <button class="dock-btn" data-preset="top" type="button" title="Top (+Y)">Top</button>
+            <span class="dock-sep"></span>
+            <button class="dock-btn" id="btn-ortho" type="button" title="Orthographic projection">Ortho</button>
+            <button class="dock-btn active" id="btn-grid" type="button" title="Floor grid">Grid</button>
+            <button class="dock-btn active" id="btn-axes" type="button" title="Coordinate axes">Axes</button>
+            <button class="dock-btn" id="btn-containers" type="button" title="Outline all containers in 3D">
+              Containers
+            </button>
+          </div>
 
-          <div id="hover-hud" class="hud hud-bottom-left hidden"></div>
-
-          <div class="hud hud-bottom-right controls-hint">
-            <span>LMB: Orbit</span>
-            <span>RMB / Shift: Pan</span>
-            <span>Scroll: Zoom</span>
-            <span>WASD+Space/Shift: Fly</span>
-            <span>Click Container: Open Inventory</span>
+          <!-- Quiet bottom status strip -->
+          <div class="stage-footer" id="stage-footer">
+            <div id="hover-readout" class="hover-readout">
+              Drag to orbit, right-drag to pan, scroll to zoom, WASD to fly. Click any container to view inventory.
+            </div>
+            <div id="render-stats" class="render-stats"></div>
           </div>
 
           <div id="drop-overlay" class="drop-overlay hidden">
-            <div class="drop-box">
-              <div class="drop-title">Drop 1.12 .schematic / .litematic / .schem</div>
-              <div class="drop-sub">100% local in your browser • Authentic 1.12.2 rendering &amp; inventories</div>
+            <div class="drop-frame">
+              <div class="drop-heading">Drop schematic file</div>
+              <div class="drop-note">Supports 1.12 .schematic, .litematic, and .schem</div>
             </div>
           </div>
         </section>
 
-        <aside id="sidebar" class="sidebar">
-          <nav class="tabs">
-            <button class="tab active" data-tab="inventories">
-              Inventories <span id="inv-count-badge" class="badge">0</span>
+        <aside id="sidebar" class="inspector">
+          <nav class="tab-bar" role="tablist">
+            <button class="tab-btn active" data-tab="inventories" role="tab" type="button">
+              Inventories <span id="inv-count-badge" class="tab-count">0</span>
             </button>
-            <button class="tab" data-tab="layers">Layers</button>
-            <button class="tab" data-tab="materials">Materials</button>
-            <button class="tab" data-tab="inspector">Inspector</button>
+            <button class="tab-btn" data-tab="layers" role="tab" type="button">Layers</button>
+            <button class="tab-btn" data-tab="materials" role="tab" type="button">Materials</button>
+            <button class="tab-btn" data-tab="inspector" role="tab" type="button">Block</button>
           </nav>
 
+          <!-- Inventories Tab -->
           <div id="tab-inventories" class="tab-pane active">
-            <div class="pane-toolbar">
-              <input id="inv-search" class="input" type="search" placeholder="Filter by container or item…" />
-              <button class="btn btn-sm" id="btn-export-inv-png" title="Export visual inventories PNG">PNG</button>
+            <div class="pane-head">
+              <input id="inv-search" class="field" type="search" placeholder="Filter by container or item" />
+              <button class="ctrl-btn" id="btn-export-inv-png" type="button" title="Export inventory grids as PNG">
+                PNG
+              </button>
             </div>
-            <div id="inv-list" class="scroll-list"></div>
+            <div id="inv-list" class="ledger-list"></div>
           </div>
 
+          <!-- Layers Tab -->
           <div id="tab-layers" class="tab-pane">
-            <div class="section-block">
-              <div class="row-between">
-                <label class="label">Y Layer Mode</label>
-                <div class="btn-pair">
-                  <button class="btn btn-sm btn-active" id="layer-mode-range">Range</button>
-                  <button class="btn btn-sm" id="layer-mode-single">Single</button>
+            <div class="panel-group">
+              <div class="group-row">
+                <span class="group-title">Vertical slice (Y)</span>
+                <div class="seg-group">
+                  <button class="seg-btn active" id="layer-mode-range" type="button">Range</button>
+                  <button class="seg-btn" id="layer-mode-single" type="button">Single</button>
                 </div>
               </div>
 
               <div id="single-layer-controls" class="hidden">
-                <div class="row-between mt-8">
-                  <button class="btn btn-sm" id="layer-prev">− Y</button>
-                  <strong id="layer-single-label">Y = 0</strong>
-                  <button class="btn btn-sm" id="layer-next">+ Y</button>
+                <div class="stepper-row">
+                  <button class="ctrl-btn" id="layer-prev" type="button">Down</button>
+                  <span id="layer-single-label" class="mono-val">Y = 0</span>
+                  <button class="ctrl-btn" id="layer-next" type="button">Up</button>
                 </div>
-                <input id="slider-single-y" type="range" min="0" max="0" value="0" class="range" />
+                <input id="slider-single-y" type="range" min="0" max="0" value="0" class="slider" />
               </div>
 
               <div id="range-layer-controls">
-                <div class="slider-row">
-                  <span>Min Y: <strong id="val-min-y">0</strong></span>
-                  <input id="slider-min-y" type="range" min="0" max="0" value="0" class="range" />
+                <div class="slider-block">
+                  <div class="slider-head">
+                    <span>Min Y</span>
+                    <span id="val-min-y" class="mono-val">0</span>
+                  </div>
+                  <input id="slider-min-y" type="range" min="0" max="0" value="0" class="slider" />
                 </div>
-                <div class="slider-row">
-                  <span>Max Y: <strong id="val-max-y">0</strong></span>
-                  <input id="slider-max-y" type="range" min="0" max="0" value="0" class="range" />
-                </div>
-              </div>
-            </div>
-
-            <div class="section-block">
-              <div class="row-between">
-                <label class="label">X / Z Clipping</label>
-                <button class="btn btn-sm" id="btn-reset-slice">Reset</button>
-              </div>
-              <div class="slider-row">
-                <span>X: <strong id="val-x-range">0..0</strong></span>
-                <div class="dual-range">
-                  <input id="slider-min-x" type="range" min="0" max="0" value="0" class="range" />
-                  <input id="slider-max-x" type="range" min="0" max="0" value="0" class="range" />
-                </div>
-              </div>
-              <div class="slider-row">
-                <span>Z: <strong id="val-z-range">0..0</strong></span>
-                <div class="dual-range">
-                  <input id="slider-min-z" type="range" min="0" max="0" value="0" class="range" />
-                  <input id="slider-max-z" type="range" min="0" max="0" value="0" class="range" />
+                <div class="slider-block">
+                  <div class="slider-head">
+                    <span>Max Y</span>
+                    <span id="val-max-y" class="mono-val">0</span>
+                  </div>
+                  <input id="slider-max-y" type="range" min="0" max="0" value="0" class="slider" />
                 </div>
               </div>
             </div>
 
-            <div class="section-block">
-              <label class="label" for="hide-blocks-input">Hide Blocks (comma-separated)</label>
-              <input id="hide-blocks-input" class="input mt-6" placeholder="e.g. glass, stained_glass, water, stone" />
+            <div class="panel-group">
+              <div class="group-row">
+                <span class="group-title">Horizontal crop</span>
+                <button class="link-btn" id="btn-reset-slice" type="button">Reset bounds</button>
+              </div>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span>X axis</span>
+                  <span id="val-x-range" class="mono-val">0–0</span>
+                </div>
+                <div class="dual-slider">
+                  <input id="slider-min-x" type="range" min="0" max="0" value="0" class="slider" />
+                  <input id="slider-max-x" type="range" min="0" max="0" value="0" class="slider" />
+                </div>
+              </div>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span>Z axis</span>
+                  <span id="val-z-range" class="mono-val">0–0</span>
+                </div>
+                <div class="dual-slider">
+                  <input id="slider-min-z" type="range" min="0" max="0" value="0" class="slider" />
+                  <input id="slider-max-z" type="range" min="0" max="0" value="0" class="slider" />
+                </div>
+              </div>
             </div>
 
-            <div id="regions-section" class="section-block hidden">
-              <label class="label">Litematic Regions</label>
-              <div id="regions-list" class="mt-6"></div>
+            <div class="panel-group">
+              <label class="group-title" for="hide-blocks-input">Hide block types</label>
+              <input
+                id="hide-blocks-input"
+                class="field mt-8"
+                placeholder="glass, stained_glass, water, stone"
+              />
+              <div class="quick-filters mt-8">
+                <button class="chip-btn" data-hide-toggle="glass,stained_glass,stained_glass_pane" type="button">
+                  Toggle glass
+                </button>
+                <button class="chip-btn" data-hide-toggle="water,flowing_water" type="button">Toggle water</button>
+              </div>
+            </div>
+
+            <div id="regions-section" class="panel-group hidden">
+              <span class="group-title">Litematic regions</span>
+              <div id="regions-list" class="regions-list mt-8"></div>
             </div>
           </div>
 
+          <!-- Materials Tab -->
           <div id="tab-materials" class="tab-pane">
-            <div class="pane-toolbar">
-              <input id="mat-search" class="input" type="search" placeholder="Search materials…" />
-              <button class="btn btn-sm" id="btn-export-csv">CSV</button>
+            <div class="pane-head">
+              <input id="mat-search" class="field" type="search" placeholder="Search materials" />
+              <button class="ctrl-btn" id="btn-export-csv" type="button">CSV</button>
             </div>
-            <div id="mat-summary" class="muted-line"></div>
-            <div id="mat-list" class="scroll-list"></div>
+            <div id="mat-summary" class="pane-sub"></div>
+            <div id="mat-list" class="ledger-list"></div>
           </div>
 
+          <!-- Block Inspector Tab -->
           <div id="tab-inspector" class="tab-pane">
-            <div id="inspector-content" class="scroll-list">
-              <div class="empty-state">Click any block in the 3D scene to inspect its 1.12.2 BlockState, metadata, and TileEntity NBT.</div>
+            <div id="inspector-content" class="inspector-scroll">
+              <div class="empty-note">Select any block in the viewport to inspect its 1.12.2 state and TileEntity NBT.</div>
             </div>
           </div>
         </aside>
       </main>
     </div>
 
-    <!-- Authentic Minecraft 1.12.2 Inventory Modal -->
+    <!-- Authentic Minecraft 1.12.2 Inventory Window -->
     <div id="inv-modal-backdrop" class="modal-backdrop hidden">
-      <div class="mc-window" id="inv-modal-window">
+      <div class="mc-window" id="inv-modal-window" role="dialog" aria-modal="true">
         <div class="mc-window-header">
           <div>
             <div id="mc-inv-title" class="mc-inv-title">Chest</div>
             <div id="mc-inv-meta" class="mc-inv-meta"></div>
           </div>
           <div class="mc-header-right">
-            <span id="mc-inv-ss" class="ss-pill">SS 0</span>
-            <button id="mc-inv-back" class="btn btn-sm hidden">← Back</button>
-            <button id="mc-inv-close" class="mc-close-btn" title="Close (Esc)">✕</button>
+            <span id="mc-inv-ss" class="mc-ss">SS 0</span>
+            <button id="mc-inv-back" class="mc-btn hidden" type="button">Back</button>
+            <button id="mc-inv-close" class="mc-close-btn" type="button" title="Close (Esc)">×</button>
           </div>
         </div>
         <div id="mc-inv-grid" class="mc-inv-grid"></div>

@@ -54,6 +54,9 @@ export interface SchemViewerGlobalApi {
   captureInventoriesPNG(maxContainers?: number): string;
 }
 
+const DEFAULT_HINT =
+  'Drag to orbit, right-drag to pan, scroll to zoom, WASD to fly. Click any container to view inventory.';
+
 const params = new URLSearchParams(window.location.search);
 const isHeadless = params.get('headless') === '1';
 if (isHeadless) {
@@ -65,15 +68,15 @@ let engine: SchematicViewerEngine | null = null;
 let assetsRef: LoadedAssets112 | null = null;
 let currentLoaded: LoadedSchematic | null = null;
 let singleLayerMode = false;
-let selectedInfo: HoverInfo | null = null;
 
 // DOM refs
 const viewportEl = document.getElementById('viewport')!;
 const schemTitleEl = document.getElementById('schem-title')!;
-const schemMetaEl = document.getElementById('schem-meta')!;
-const backendBadgeEl = document.getElementById('backend-badge')!;
+const schemDimsEl = document.getElementById('schem-dims')!;
+const renderStatsEl = document.getElementById('render-stats')!;
 const fallbackBannerEl = document.getElementById('fallback-banner')!;
-const hoverHudEl = document.getElementById('hover-hud')!;
+const fallbackTextEl = document.getElementById('fallback-text')!;
+const hoverReadoutEl = document.getElementById('hover-readout')!;
 const dropOverlayEl = document.getElementById('drop-overlay')!;
 const invCountBadgeEl = document.getElementById('inv-count-badge')!;
 const invListEl = document.getElementById('inv-list')!;
@@ -83,7 +86,8 @@ const matSearchEl = document.getElementById('mat-search') as HTMLInputElement;
 const matSummaryEl = document.getElementById('mat-summary')!;
 const inspectorContentEl = document.getElementById('inspector-content')!;
 
-const btnRenderer = document.getElementById('btn-renderer')!;
+const btnModeWebgl = document.getElementById('btn-mode-webgl')!;
+const btnMode2d = document.getElementById('btn-mode-2d')!;
 const btnOrtho = document.getElementById('btn-ortho')!;
 const btnGrid = document.getElementById('btn-grid')!;
 const btnAxes = document.getElementById('btn-axes')!;
@@ -99,13 +103,11 @@ const sliderMaxZ = document.getElementById('slider-max-z') as HTMLInputElement;
 const hideBlocksInput = document.getElementById('hide-blocks-input') as HTMLInputElement;
 
 function updateBackendUI(mode: BackendMode, fallbackReason?: string): void {
-  const label = mode === 'webgl' ? 'WebGL' : 'Software 2D';
-  backendBadgeEl.textContent = label;
-  backendBadgeEl.className = `pill ${mode === 'webgl' ? 'pill-muted' : 'pill-warn'}`;
-  btnRenderer.textContent = `Mode: ${label}`;
+  btnModeWebgl.classList.toggle('active', mode === 'webgl');
+  btnMode2d.classList.toggle('active', mode === 'software2d');
 
   if (fallbackReason) {
-    fallbackBannerEl.textContent = fallbackReason;
+    fallbackTextEl.textContent = fallbackReason;
     fallbackBannerEl.classList.remove('hidden');
   } else {
     fallbackBannerEl.classList.add('hidden');
@@ -134,14 +136,12 @@ function makeSummary(loaded: LoadedSchematic): Record<string, unknown> {
 
 function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'iso-ne'): void {
   currentLoaded = loaded;
-  selectedInfo = null;
   engine?.setLoadedSchematic(loaded, preset);
 
   const s = loaded.schematic;
-  schemTitleEl.textContent = `${s.name} (${s.format})`;
-  schemMetaEl.textContent = `${s.width}×${s.height}×${s.length} • ${loaded.nonAirBlocks.toLocaleString()} blocks • ${loaded.inventories.length} containers • ${s.mcVersion}`;
+  schemTitleEl.textContent = s.name;
+  schemDimsEl.textContent = `${s.width}×${s.height}×${s.length}`;
 
-  // Sync sliders
   const maxX = Math.max(0, s.width - 1);
   const maxY = Math.max(0, s.height - 1);
   const maxZ = Math.max(0, s.length - 1);
@@ -165,14 +165,14 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
   sliderMaxZ.value = String(maxZ);
 
   hideBlocksInput.value = '';
+  document.querySelectorAll('.chip-btn').forEach((b) => b.classList.remove('active'));
   singleLayerMode = false;
-  document.getElementById('layer-mode-range')!.classList.add('btn-active');
-  document.getElementById('layer-mode-single')!.classList.remove('btn-active');
+  document.getElementById('layer-mode-range')!.classList.add('active');
+  document.getElementById('layer-mode-single')!.classList.remove('active');
   document.getElementById('range-layer-controls')!.classList.remove('hidden');
   document.getElementById('single-layer-controls')!.classList.add('hidden');
   updateSliceLabels();
 
-  // Regions section
   const regSection = document.getElementById('regions-section')!;
   const regList = document.getElementById('regions-list')!;
   if (s.regions.length > 1) {
@@ -180,9 +180,6 @@ function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'i
     regList.innerHTML = '';
     s.regions.forEach((r, idx) => {
       const row = document.createElement('label');
-      row.style.display = 'flex';
-      row.style.gap = '6px';
-      row.style.marginBottom = '4px';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = r.enabled;
@@ -209,8 +206,8 @@ function updateSliceLabels(): void {
   document.getElementById('val-min-y')!.textContent = String(sl.minY);
   document.getElementById('val-max-y')!.textContent = String(sl.maxY);
   document.getElementById('layer-single-label')!.textContent = `Y = ${sl.minY}`;
-  document.getElementById('val-x-range')!.textContent = `${sl.minX}..${sl.maxX}`;
-  document.getElementById('val-z-range')!.textContent = `${sl.minZ}..${sl.maxZ}`;
+  document.getElementById('val-x-range')!.textContent = `${sl.minX}–${sl.maxX}`;
+  document.getElementById('val-z-range')!.textContent = `${sl.minZ}–${sl.maxZ}`;
 }
 
 function makeItemSprite(itemId: string, damage = 0): HTMLElement {
@@ -228,7 +225,9 @@ function makeItemSprite(itemId: string, damage = 0): HTMLElement {
 function renderInventoriesList(): void {
   if (!currentLoaded) return;
   const q = invSearchEl.value.trim().toLowerCase();
-  const invs = currentLoaded.inventories;
+  const invs = [...currentLoaded.inventories].sort(
+    (a, b) => Number(b.totalItems > 0) - Number(a.totalItems > 0) || b.totalItems - a.totalItems
+  );
   invCountBadgeEl.textContent = String(invs.length);
 
   const filtered = q
@@ -246,69 +245,84 @@ function renderInventoriesList(): void {
 
   invListEl.innerHTML = '';
   if (filtered.length === 0) {
-    invListEl.innerHTML = '<div class="empty-state">No matching containers found in this schematic.</div>';
+    invListEl.innerHTML = '<div class="empty-note">No containers match this filter.</div>';
     return;
   }
 
   for (const inv of filtered) {
-    const card = document.createElement('div');
-    card.className = 'inv-card';
+    const row = document.createElement('div');
+    row.className = 'inv-row';
+    row.tabIndex = 0;
+    row.addEventListener('click', () => modal.open(inv));
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        modal.open(inv);
+      }
+    });
 
     const top = document.createElement('div');
-    top.className = 'inv-card-top';
-    const title = document.createElement('div');
-    title.className = 'inv-card-title';
-    title.textContent = inv.title;
+    top.className = 'inv-row-main';
+
+    const name = document.createElement('span');
+    name.className = 'inv-row-name';
+    name.textContent = inv.title;
+
+    const right = document.createElement('div');
+    right.className = 'inv-row-right';
+
     const ss = document.createElement('span');
-    ss.className = `ss-pill ${inv.comparatorSignal > 0 ? 'active' : ''}`;
+    ss.className = `ss-tag ${inv.comparatorSignal > 0 ? 'lit' : ''}`;
     ss.textContent = `SS ${inv.comparatorSignal}`;
-    top.append(title, ss);
+    ss.title = `Comparator signal strength: ${inv.comparatorSignal}`;
 
-    const coords = document.createElement('div');
-    coords.className = 'inv-card-coords';
-    coords.textContent = `(${inv.position.join(', ')}) • ${inv.occupiedSlots}/${inv.slotCount} slots • ${inv.totalItems} items${inv.isEntity ? ' • Entity' : ''}`;
-
-    const bar = document.createElement('div');
-    bar.className = 'fill-bar';
-    const inner = document.createElement('div');
-    inner.className = 'fill-bar-inner';
-    inner.style.width = `${Math.round(inv.fillRatio * 100)}%`;
-    bar.appendChild(inner);
-
-    const preview = document.createElement('div');
-    preview.className = 'inv-preview-row';
-    for (const item of inv.items.slice(0, 6)) {
-      const chip = document.createElement('span');
-      chip.className = 'mini-item';
-      chip.title = `${item.customName || formatNiceName(item.id)} ×${item.count}`;
-      chip.appendChild(makeItemSprite(item.id, item.damage));
-      chip.appendChild(document.createTextNode(String(item.count)));
-      preview.appendChild(chip);
-    }
-    if (inv.items.length > 6) {
-      const more = document.createElement('span');
-      more.className = 'inv-card-coords';
-      more.textContent = `+${inv.items.length - 6} more`;
-      preview.appendChild(more);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'btn-pair';
-    const openBtn = document.createElement('button');
-    openBtn.className = 'btn btn-sm btn-primary';
-    openBtn.textContent = 'Open Inventory';
-    openBtn.addEventListener('click', () => modal.open(inv));
-
-    const focusBtn = document.createElement('button');
-    focusBtn.className = 'btn btn-sm';
-    focusBtn.textContent = 'Locate 3D';
-    focusBtn.addEventListener('click', () => {
+    const locateBtn = document.createElement('button');
+    locateBtn.type = 'button';
+    locateBtn.className = 'locate-btn';
+    locateBtn.textContent = 'Focus';
+    locateBtn.title = `Move camera to (${inv.position.join(', ')})`;
+    locateBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       engine?.focusPosition(inv.position[0], inv.position[1], inv.position[2], 7);
     });
 
-    actions.append(openBtn, focusBtn);
-    card.append(top, coords, bar, preview, actions);
-    invListEl.appendChild(card);
+    right.append(ss, locateBtn);
+    top.append(name, right);
+
+    const meta = document.createElement('div');
+    meta.className = 'inv-row-meta';
+    const posSpan = document.createElement('span');
+    posSpan.textContent = inv.position.join(', ');
+    const countSpan = document.createElement('span');
+    countSpan.textContent =
+      inv.totalItems > 0
+        ? `${inv.totalItems} items (${inv.occupiedSlots}/${inv.slotCount})`
+        : `Empty (0/${inv.slotCount})`;
+    meta.append(posSpan, countSpan);
+
+    row.append(top, meta);
+
+    if (inv.items.length > 0) {
+      const strip = document.createElement('div');
+      strip.className = 'inv-strip';
+      for (const item of inv.items.slice(0, 5)) {
+        const chip = document.createElement('span');
+        chip.className = 'item-chip';
+        chip.title = `${item.customName || formatNiceName(item.id)} ×${item.count}`;
+        chip.appendChild(makeItemSprite(item.id, item.damage));
+        chip.appendChild(document.createTextNode(String(item.count)));
+        strip.appendChild(chip);
+      }
+      if (inv.items.length > 5) {
+        const more = document.createElement('span');
+        more.className = 'inv-row-meta';
+        more.textContent = `+${inv.items.length - 5}`;
+        strip.appendChild(more);
+      }
+      row.appendChild(strip);
+    }
+
+    invListEl.appendChild(row);
   }
 }
 
@@ -321,12 +335,13 @@ function renderMaterialsList(): void {
     : mats;
 
   const total = filtered.reduce((acc, m) => acc + m.count, 0);
-  matSummaryEl.textContent = `${filtered.length} types • ${total.toLocaleString()} blocks in active slice`;
+  matSummaryEl.textContent = `${filtered.length} block types, ${total.toLocaleString()} total in slice`;
 
   matListEl.innerHTML = '';
   for (const m of filtered) {
     const row = document.createElement('div');
     row.className = 'mat-row';
+
     const left = document.createElement('div');
     left.className = 'mat-left';
     left.appendChild(makeItemSprite(m.blockId, 0));
@@ -346,7 +361,6 @@ function renderMaterialsList(): void {
 }
 
 function renderInspector(info: HoverInfo | null): void {
-  selectedInfo = info;
   if (!currentLoaded) return;
   const s = currentLoaded.schematic;
 
@@ -354,30 +368,30 @@ function renderInspector(info: HoverInfo | null): void {
   if (info) {
     const propsRows = Object.entries(info.state.properties)
       .filter(([k]) => !k.startsWith('__'))
-      .map(([k, v]) => `<div class="prop-key">${escapeHtml(k)}</div><div>${escapeHtml(v)}</div>`)
+      .map(([k, v]) => `<div class="prop-k">${escapeHtml(k)}</div><div>${escapeHtml(v)}</div>`)
       .join('');
 
     const te = s.tileEntities.get(blockKey(info.x, info.y, info.z));
     parts.push(`
-      <div class="section-block">
-        <div class="row-between">
+      <div class="insp-section">
+        <div class="insp-head">
           <strong>${escapeHtml(formatNiceName(info.state.name))}</strong>
-          <span class="inv-card-coords">(${info.x}, ${info.y}, ${info.z})</span>
+          <span class="mono-val">${info.x}, ${info.y}, ${info.z}</span>
         </div>
-        <div class="inv-card-coords mt-6">${escapeHtml(info.state.name)}${
-          info.state.legacyId !== undefined ? ` • Legacy ${info.state.legacyId}:${info.state.legacyData ?? 0}` : ''
+        <div class="insp-id">${escapeHtml(info.state.name)}${
+          info.state.legacyId !== undefined ? `  (${info.state.legacyId}:${info.state.legacyData ?? 0})` : ''
         }</div>
-        ${propsRows ? `<div class="prop-grid mt-8">${propsRows}</div>` : ''}
+        ${propsRows ? `<div class="prop-table">${propsRows}</div>` : ''}
         ${
           info.inventory
-            ? `<div class="mt-8"><button id="insp-open-inv" class="btn btn-sm btn-primary">Open ${escapeHtml(
+            ? `<div class="mt-8"><button id="insp-open-inv" class="ctrl-btn ctrl-primary" type="button">Open ${escapeHtml(
                 info.inventory.title
-              )} (${info.inventory.totalItems} items, SS=${info.inventory.comparatorSignal})</button></div>`
+              )} (SS ${info.inventory.comparatorSignal})</button></div>`
             : ''
         }
         ${
           te
-            ? `<div class="mt-8"><div class="label">TileEntity NBT (${escapeHtml(te.id)})</div><pre class="nbt-pre">${escapeHtml(
+            ? `<div class="mt-8"><span class="group-title">TileEntity NBT</span><pre class="nbt-box">${escapeHtml(
                 JSON.stringify(te.raw, (_, v) => (typeof v === 'bigint' ? v.toString() : v), 2)
               )}</pre></div>`
             : ''
@@ -386,7 +400,7 @@ function renderInspector(info: HoverInfo | null): void {
     `);
   } else {
     parts.push(
-      '<div class="empty-state">Click any block in 3D to inspect its 1.12.2 BlockState, metadata, and TileEntity NBT.</div>'
+      '<div class="empty-note">Select any block in the viewport to inspect its 1.12.2 state and TileEntity NBT.</div>'
     );
   }
 
@@ -394,22 +408,22 @@ function renderInspector(info: HoverInfo | null): void {
     const signRows = currentLoaded.signs
       .map(
         (sg) =>
-          `<div class="mt-6"><span class="inv-card-coords">(${sg.position.join(', ')})</span>: ${escapeHtml(
+          `<div class="list-line"><span class="mono-val">${sg.position.join(', ')}</span> ${escapeHtml(
             sg.lines.filter(Boolean).join(' / ')
           )}</div>`
       )
       .join('');
-    parts.push(`<div class="section-block"><div class="label">Signs (${currentLoaded.signs.length})</div>${signRows}</div>`);
+    parts.push(`<div class="insp-section"><span class="group-title">Signs (${currentLoaded.signs.length})</span>${signRows}</div>`);
   }
 
   if (s.entities.length > 0) {
     const entRows = s.entities
       .map(
         (e) =>
-          `<div class="mt-6"><strong>${escapeHtml(formatNiceName(e.id))}</strong> <span class="inv-card-coords">(${e.x.toFixed(1)}, ${e.y.toFixed(1)}, ${e.z.toFixed(1)})</span></div>`
+          `<div class="list-line">${escapeHtml(formatNiceName(e.id))} <span class="mono-val">${e.x.toFixed(1)}, ${e.y.toFixed(1)}, ${e.z.toFixed(1)}</span></div>`
       )
       .join('');
-    parts.push(`<div class="section-block"><div class="label">Entities (${s.entities.length})</div>${entRows}</div>`);
+    parts.push(`<div class="insp-section"><span class="group-title">Entities (${s.entities.length})</span>${entRows}</div>`);
   }
 
   inspectorContentEl.innerHTML = parts.join('');
@@ -437,18 +451,23 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
+function syncHiddenFromInput(): void {
+  const items = hideBlocksInput.value
+    .split(',')
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+  engine?.setHiddenBlocks(items);
+}
+
 function wireUI(): void {
-  // File input
   const fileInput = document.getElementById('file-input') as HTMLInputElement;
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files?.[0];
     if (!f) return;
     const bytes = new Uint8Array(await f.arrayBuffer());
-    const loaded = loadSchematicFromBytes(bytes, f.name);
-    applyLoadedSchematic(loaded);
+    applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name));
   });
 
-  // Demo selector
   const demoSelect = document.getElementById('demo-select') as HTMLSelectElement;
   demoSelect.addEventListener('change', () => {
     if (demoSelect.value === 'litematic') {
@@ -458,7 +477,10 @@ function wireUI(): void {
     }
   });
 
-  // Drag & Drop anywhere
+  document.getElementById('fallback-dismiss')!.addEventListener('click', () => {
+    fallbackBannerEl.classList.add('hidden');
+  });
+
   let dragDepth = 0;
   window.addEventListener('dragenter', (e) => {
     e.preventDefault();
@@ -480,11 +502,10 @@ function wireUI(): void {
       const bytes = new Uint8Array(await f.arrayBuffer());
       applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name));
     } catch (err) {
-      alert(`Failed to load ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
+      alert(`Could not read ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
-  // Camera presets
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       engine?.setPreset(btn.dataset.preset as CameraPreset);
@@ -495,35 +516,40 @@ function wireUI(): void {
     if (!engine) return;
     const next = !engine.camera.ortho;
     engine.setCamera({ ortho: next });
-    btnOrtho.classList.toggle('btn-active', next);
+    btnOrtho.classList.toggle('active', next);
   });
 
   btnGrid.addEventListener('click', () => {
     if (!engine) return;
     const next = !engine.getOverlayOptions().showGrid;
     engine.setOverlayOptions({ showGrid: next });
-    btnGrid.classList.toggle('btn-active', next);
+    btnGrid.classList.toggle('active', next);
   });
 
   btnAxes.addEventListener('click', () => {
     if (!engine) return;
     const next = !engine.getOverlayOptions().showAxes;
     engine.setOverlayOptions({ showAxes: next });
-    btnAxes.classList.toggle('btn-active', next);
+    btnAxes.classList.toggle('active', next);
   });
 
   btnContainers.addEventListener('click', () => {
     if (!engine) return;
     const next = !engine.getOverlayOptions().highlightContainers;
     engine.setOverlayOptions({ highlightContainers: next });
-    btnContainers.classList.toggle('btn-active', next);
+    btnContainers.classList.toggle('active', next);
   });
 
-  btnRenderer.addEventListener('click', () => {
+  btnModeWebgl.addEventListener('click', () => {
     if (!engine) return;
-    const next: BackendMode = engine.backendMode === 'webgl' ? 'software2d' : 'webgl';
-    const actual = engine.setBackendMode(next);
+    const actual = engine.setBackendMode('webgl');
     updateBackendUI(actual, engine.webglFallbackReason);
+  });
+
+  btnMode2d.addEventListener('click', () => {
+    if (!engine) return;
+    const actual = engine.setBackendMode('software2d');
+    updateBackendUI(actual, undefined);
   });
 
   document.getElementById('btn-shot')!.addEventListener('click', () => {
@@ -543,14 +569,16 @@ function wireUI(): void {
     downloadDataUrl(url, `${currentLoaded.schematic.name}-inventories.png`);
   });
 
-  document.getElementById('btn-toggle-sidebar')!.addEventListener('click', () => {
-    document.getElementById('sidebar')!.classList.toggle('hidden');
+  const toggleSidebarBtn = document.getElementById('btn-toggle-sidebar')!;
+  toggleSidebarBtn.addEventListener('click', () => {
+    const sb = document.getElementById('sidebar')!;
+    const hidden = sb.classList.toggle('hidden');
+    toggleSidebarBtn.setAttribute('aria-pressed', String(!hidden));
   });
 
-  // Tabs
-  document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach((t) => t.classList.remove('active'));
       document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
       document.getElementById(`tab-${btn.dataset.tab}`)!.classList.add('active');
@@ -570,7 +598,6 @@ function wireUI(): void {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  // Layers controls
   const rangeBtn = document.getElementById('layer-mode-range')!;
   const singleBtn = document.getElementById('layer-mode-single')!;
   const rangeWrap = document.getElementById('range-layer-controls')!;
@@ -588,8 +615,8 @@ function wireUI(): void {
 
   rangeBtn.addEventListener('click', () => {
     singleLayerMode = false;
-    rangeBtn.classList.add('btn-active');
-    singleBtn.classList.remove('btn-active');
+    rangeBtn.classList.add('active');
+    singleBtn.classList.remove('active');
     rangeWrap.classList.remove('hidden');
     singleWrap.classList.add('hidden');
     engine?.setSlice({ minY: Number(sliderMinY.value), maxY: Number(sliderMaxY.value) });
@@ -599,8 +626,8 @@ function wireUI(): void {
 
   singleBtn.addEventListener('click', () => {
     singleLayerMode = true;
-    singleBtn.classList.add('btn-active');
-    rangeBtn.classList.remove('btn-active');
+    singleBtn.classList.add('active');
+    rangeBtn.classList.remove('active');
     singleWrap.classList.remove('hidden');
     rangeWrap.classList.add('hidden');
     setSingleLayer(Number(sliderSingleY.value));
@@ -632,12 +659,28 @@ function wireUI(): void {
     applyLoadedSchematic(currentLoaded, 'iso-ne');
   });
 
-  hideBlocksInput.addEventListener('input', () => {
-    const items = hideBlocksInput.value
-      .split(',')
-      .map((x) => x.trim().toLowerCase())
-      .filter(Boolean);
-    engine?.setHiddenBlocks(items);
+  hideBlocksInput.addEventListener('input', syncHiddenFromInput);
+
+  document.querySelectorAll<HTMLButtonElement>('[data-hide-toggle]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const targets = (chip.dataset.hideToggle || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const current = new Set(
+        hideBlocksInput.value
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const allPresent = targets.every((t) => current.has(t));
+      if (allPresent) {
+        for (const t of targets) current.delete(t);
+        chip.classList.remove('active');
+      } else {
+        for (const t of targets) current.add(t);
+        chip.classList.add('active');
+      }
+      hideBlocksInput.value = Array.from(current).join(', ');
+      syncHiddenFromInput();
+    });
   });
 }
 
@@ -660,19 +703,19 @@ async function init(): Promise<void> {
       onBackendChange: (mode, reason) => updateBackendUI(mode, reason),
       onStatsChange: ({ quads, buildMs, backend }) => {
         if (!currentLoaded) return;
-        const s = currentLoaded.schematic;
-        schemMetaEl.textContent = `${s.width}×${s.height}×${s.length} • ${currentLoaded.nonAirBlocks.toLocaleString()} blocks • ${quads.toLocaleString()} quads (${buildMs}ms) • ${currentLoaded.inventories.length} containers • ${backend}`;
+        renderStatsEl.textContent = `${currentLoaded.nonAirBlocks.toLocaleString()} blocks  ${quads.toLocaleString()} quads  ${buildMs} ms  ${backend === 'webgl' ? 'WebGL' : 'Software 2D'}`;
       },
       onHover: (info) => {
         if (!info) {
-          hoverHudEl.classList.add('hidden');
+          hoverReadoutEl.textContent = DEFAULT_HINT;
           return;
         }
-        hoverHudEl.classList.remove('hidden');
-        const invHint = info.inventory
-          ? `  •  📦 ${info.inventory.title} (${info.inventory.totalItems} items, SS=${info.inventory.comparatorSignal}) — Click to open`
+        const invCue = info.inventory
+          ? `<span class="inv-cue">${escapeHtml(info.inventory.title)} (SS ${info.inventory.comparatorSignal}, click to open)</span>`
           : '';
-        hoverHudEl.textContent = `(${info.x}, ${info.y}, ${info.z})  ${stateKey(info.state)}${invHint}`;
+        hoverReadoutEl.innerHTML = `<span class="coord-val">${info.x}, ${info.y}, ${info.z}</span>${escapeHtml(
+          stateKey(info.state)
+        )}${invCue}`;
       },
       onSelect: (info) => {
         renderInspector(info);
@@ -687,7 +730,6 @@ async function init(): Promise<void> {
   updateBackendUI(engine.backendMode, engine.webglFallbackReason);
   wireUI();
 
-  // Load schematic from URL ?file=... or built-in 1.12 demo
   const fileUrl = params.get('file');
   const preset = (params.get('preset') as CameraPreset | null) ?? 'iso-ne';
   if (fileUrl) {
@@ -702,11 +744,11 @@ async function init(): Promise<void> {
 
   if (params.get('ortho') === '1') {
     engine.setCamera({ ortho: true });
-    btnOrtho.classList.add('btn-active');
+    btnOrtho.classList.add('active');
   }
   if (params.get('highlightContainers') === '1') {
     engine.setOverlayOptions({ highlightContainers: true });
-    btnContainers.classList.add('btn-active');
+    btnContainers.classList.add('active');
   }
   if (params.get('layer') !== null) {
     const y = Number(params.get('layer'));
@@ -716,7 +758,6 @@ async function init(): Promise<void> {
 
 const readyPromise = init();
 
-// Expose clean AI & headless browser automation API
 window.__SCHEM_VIEWER__ = {
   ready: readyPromise,
   async loadBytes(data, fileName = 'schematic') {
@@ -728,7 +769,10 @@ window.__SCHEM_VIEWER__ = {
   },
   loadDemo(kind = 'schematic') {
     const bytes = kind === 'litematic' ? buildDemo112LitematicBytes() : buildDemo112SchematicBytes();
-    const loaded = loadSchematicFromBytes(bytes, kind === 'litematic' ? 'demo-1.12.2.litematic' : 'demo-1.12.2-sorter.schematic');
+    const loaded = loadSchematicFromBytes(
+      bytes,
+      kind === 'litematic' ? 'demo-1.12.2.litematic' : 'demo-1.12.2-sorter.schematic'
+    );
     applyLoadedSchematic(loaded);
     return makeSummary(loaded);
   },
@@ -774,7 +818,8 @@ window.__SCHEM_VIEWER__ = {
     if (!currentLoaded) return null;
     const state = getBlockAt(currentLoaded.schematic, x, y, z);
     const te = currentLoaded.schematic.tileEntities.get(blockKey(x, y, z)) ?? null;
-    const inv = currentLoaded.inventories.find((i) => i.positions.some((p) => p[0] === x && p[1] === y && p[2] === z)) ?? null;
+    const inv =
+      currentLoaded.inventories.find((i) => i.positions.some((p) => p[0] === x && p[1] === y && p[2] === z)) ?? null;
     return { x, y, z, state, tileEntity: te, inventory: inv };
   },
   capturePNG(opts) {
@@ -787,5 +832,3 @@ window.__SCHEM_VIEWER__ = {
     return renderInventoriesSheetToDataUrl(currentLoaded!.inventories, assetsRef!, maxContainers);
   },
 };
-
-void selectedInfo;

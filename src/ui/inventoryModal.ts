@@ -54,7 +54,7 @@ export class InventoryModalController {
     this.stack = [
       {
         title: inv.title,
-        subtitle: `${inv.blockId} at (${inv.position.join(', ')}) • ${inv.totalItems} items • ${inv.occupiedSlots}/${inv.slotCount} slots`,
+        subtitle: `${inv.blockId} at ${inv.position.join(', ')}  (${inv.totalItems} items, ${inv.occupiedSlots}/${inv.slotCount} slots)`,
         slotCount: inv.slotCount,
         items: inv.items,
         comparatorSignal: inv.comparatorSignal,
@@ -123,7 +123,7 @@ export class InventoryModalController {
             const { signal } = calcComparatorSignal112(subItems, 27);
             this.stack.push({
               title: item.customName || formatNiceName(item.id),
-              subtitle: `Nested Shulker Box (${item.id}) • ${total} items • ${subItems.length}/27 slots`,
+              subtitle: `Nested Shulker Box (${item.id})  (${total} items, ${subItems.length}/27 slots)`,
               slotCount: 27,
               items: subItems,
               comparatorSignal: signal,
@@ -182,7 +182,7 @@ export class InventoryModalController {
       );
     }
     lines.push(
-      `<div class="mc-tt-id">${escapeHtml(item.id)}${item.damage ? `:${item.damage}` : ''} • Count: ${item.count} • Slot ${item.slot}</div>`
+      `<div class="mc-tt-id">${escapeHtml(item.id)}${item.damage ? `:${item.damage}` : ''}  Count ${item.count}  Slot ${item.slot}</div>`
     );
 
     this.tooltipEl.innerHTML = lines.join('');
