@@ -3,10 +3,12 @@ import path from 'node:path';
 import { zlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import {
+  applyPaletteReplacements,
   buildDemo112LitematicBytes,
   buildDemo112SchematicBytes,
   calcComparatorSignal112,
   getBlockAt,
+  getReplacementCatalog112,
   LEGACY_ITEM_IDS_112,
   legacyBlockTo112State,
   loadSchematicFromBytes,
@@ -15,6 +17,7 @@ import {
   resolve112BlockstateAsset,
   TAG_COMPOUND,
   writeNbt,
+  type BlockReplacementRule,
 } from '../src/core';
 import { resolveItemIconCoords, type AtlasManifest, type ItemsAtlasManifest, type ModelsManifest } from '../src/renderer/assets';
 import { ModelResolver112 } from '../src/renderer/modelResolver';
@@ -324,5 +327,58 @@ describe('1.12.2 Blockstate asset file mapping', () => {
     const loaded = loadSchematicFromBytes(schemBytes, 'json-signs.schematic');
     expect(loaded.signs.length).toBe(1);
     expect(loaded.signs[0].lines).toEqual(['Iron Farm', 'Line Two', '', '']);
+  });
+
+  it('replaces blocks non-destructively while preserving stair geometry and resolving all 1.12.2 catalog icons', () => {
+    const itemsAtlas = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12/items-atlas.json'), 'utf8')
+    ) as ItemsAtlasManifest;
+    const miss = itemsAtlas.icons.missing;
+
+    const catalog = getReplacementCatalog112();
+    expect(catalog.length).toBeGreaterThan(100);
+    for (const item of catalog) {
+      const c = resolveItemIconCoords(item.iconItemId, item.iconDamage, itemsAtlas);
+      expect(c[0] === miss[0] && c[1] === miss[1], `Missing catalog icon for ${item.label} (${item.iconItemId}:${item.iconDamage})`).toBe(false);
+    }
+
+    const loaded = loadSchematicFromBytes(buildDemo112SchematicBytes(), 'sorter.schematic');
+    const origPalette = loaded.schematic.palette.map((st) => ({ ...st, properties: { ...st.properties } }));
+    const rules: BlockReplacementRule[] = [
+      {
+        sourceKey: 'minecraft:oak_stairs',
+        sourceLabel: 'Oak Stairs',
+        sourceIconId: 'minecraft:oak_stairs',
+        sourceIconDamage: 0,
+        targetId: 'minecraft:spruce_stairs',
+        targetBlockId: 'minecraft:spruce_stairs',
+        targetProps: { facing: 'north', half: 'bottom', shape: 'straight' },
+        targetLabel: 'Spruce Stairs',
+        targetIconId: 'minecraft:spruce_stairs',
+        targetIconDamage: 0,
+      },
+      {
+        sourceKey: 'minecraft:wool:red',
+        sourceLabel: 'Red Wool',
+        sourceIconId: 'minecraft:wool',
+        sourceIconDamage: 14,
+        targetId: 'minecraft:concrete[color=lime]',
+        targetBlockId: 'minecraft:concrete',
+        targetProps: { color: 'lime' },
+        targetLabel: 'Lime Concrete',
+        targetIconId: 'minecraft:concrete',
+        targetIconDamage: 5,
+      },
+    ];
+    loaded.schematic.palette = applyPaletteReplacements(origPalette, rules);
+
+    const stairAt012 = getBlockAt(loaded.schematic, 0, 1, 2);
+    expect(stairAt012.name).toBe('minecraft:spruce_stairs');
+    expect(stairAt012.properties.facing).toBe('north');
+    expect(stairAt012.properties.shape).toBe('outer_right');
+
+    const swappedWool = getBlockAt(loaded.schematic, 2, 1, 4);
+    expect(swappedWool.name).toBe('minecraft:concrete');
+    expect(swappedWool.properties.color).toBe('lime');
   });
 });

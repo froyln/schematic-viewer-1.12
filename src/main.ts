@@ -1,14 +1,20 @@
 import {
+  applyPaletteReplacements,
   blockKey,
   computeMaterialList,
   defaultSliceBounds,
   formatNiceName,
   getBlockAt,
+  getReplacementCatalog112,
   loadSchematicFromBytes,
   shortName,
   voxelIndex,
+  type BlockReplacementRule,
+  type BlockState,
   type ContainerInventory,
   type LoadedSchematic,
+  type MaterialEntry,
+  type ReplacementTargetOption,
   type SliceBounds,
 } from './core';
 import { loadAssets112, type LoadedAssets112 } from './renderer/assets';
@@ -18,6 +24,23 @@ import { createMaterialIconElement } from './renderer/itemIconHelper';
 import { BACKDROP_THEMES, type BackdropPresetId, type StudioSettings } from './renderer/studioPresets';
 import { SchematicViewerEngine, type BackendMode, type CapturePngOptions, type HoverInfo } from './renderer/viewerEngine';
 import { InventoryModalController } from './ui/inventoryModal';
+import {
+  DEFAULT_HOTKEYS,
+  formatKeyCode,
+  HOTKEY_META,
+  loadUserPreferences,
+  saveHotkeysCookie,
+  saveNavCookie,
+  type HotkeyAction,
+  type NavigationMode,
+  type UserPreferences,
+} from './ui/preferences';
+import {
+  clearLastSchematic,
+  loadLastSchematic,
+  saveLastSchematic,
+  updateSavedReplacements,
+} from './ui/schematicStorage';
 
 declare global {
   interface Window {
@@ -87,6 +110,12 @@ const modal = new InventoryModalController();
 let engine: SchematicViewerEngine | null = null;
 let assetsRef: LoadedAssets112 | null = null;
 let currentLoaded: LoadedSchematic | null = null;
+let originalPalette: BlockState[] = [];
+let activeReplacements: BlockReplacementRule[] = [];
+let userPrefs: UserPreferences = loadUserPreferences();
+let listeningHotkeyAction: HotkeyAction | null = null;
+let selectedReplaceSource: MaterialEntry | null = null;
+let selectedReplaceTarget: ReplacementTargetOption | null = null;
 let activeTabName: 'inventories' | 'layers' | 'materials' | 'inspector' = 'inventories';
 let layerMode: 'range' | 'below' | 'single' = 'range';
 let invFilledOnly = false;
@@ -110,7 +139,11 @@ const viewportDockEl = document.getElementById('viewport-dock')!;
 const sidebarEl = document.getElementById('sidebar')!;
 const sidebarBackdropEl = document.getElementById('sidebar-backdrop')!;
 const toggleSidebarBtn = document.getElementById('btn-toggle-sidebar')!;
+const btnReplace = document.getElementById('btn-replace') as HTMLButtonElement;
+const replaceCountBadgeEl = document.getElementById('replace-count-badge')!;
+const btnControls = document.getElementById('btn-controls')!;
 const btnExportStudio = document.getElementById('btn-export-studio') as HTMLButtonElement;
+const btnNavMode = document.getElementById('btn-nav-mode')!;
 const docMetaEl = document.getElementById('doc-meta')!;
 const docMetaRuleEl = document.getElementById('doc-meta-rule')!;
 const schemTitleEl = document.getElementById('schem-title')!;
@@ -145,9 +178,30 @@ const matProgressLabelEl = document.getElementById('mat-progress-label')!;
 const matProgressFillEl = document.getElementById('mat-progress-fill')!;
 const inspectorContentEl = document.getElementById('inspector-content')!;
 const shortcutsPopoverEl = document.getElementById('shortcuts-popover')!;
+const shortcutsGridEl = document.getElementById('shortcuts-grid')!;
 const btnShortcuts = document.getElementById('btn-shortcuts')!;
 const studioPopoverEl = document.getElementById('studio-popover')!;
 const btnStudio = document.getElementById('btn-studio')!;
+
+// Controls & Hotkeys Modal DOM refs
+const controlsModalBackdropEl = document.getElementById('controls-modal-backdrop')!;
+const btnNavModeMc = document.getElementById('nav-mode-minecraft')!;
+const btnNavModeBlender = document.getElementById('nav-mode-blender')!;
+const navModeDescEl = document.getElementById('nav-mode-desc')!;
+const sliderFlySpeed = document.getElementById('slider-fly-speed') as HTMLInputElement;
+const valFlySpeedEl = document.getElementById('val-fly-speed')!;
+const hotkeysEditorListEl = document.getElementById('hotkeys-editor-list')!;
+
+// Block Replacer Modal DOM refs
+const replaceModalBackdropEl = document.getElementById('replace-modal-backdrop')!;
+const replaceSourceSearchEl = document.getElementById('replace-source-search') as HTMLInputElement;
+const replaceTargetSearchEl = document.getElementById('replace-target-search') as HTMLInputElement;
+const replaceSourceListEl = document.getElementById('replace-source-list')!;
+const replaceTargetListEl = document.getElementById('replace-target-list')!;
+const replacePreviewLabelEl = document.getElementById('replace-preview-label')!;
+const btnApplyReplace = document.getElementById('btn-apply-replace') as HTMLButtonElement;
+const activeReplacementsWrapEl = document.getElementById('active-replacements-wrap')!;
+const activeReplacementsListEl = document.getElementById('active-replacements-list')!;
 
 // Export Studio Modal DOM refs
 const exportModalBackdropEl = document.getElementById('export-modal-backdrop')!;
@@ -418,7 +472,14 @@ function setLoadedChromeVisible(hasSchematic: boolean): void {
   docMetaEl.classList.toggle('hidden', !hasSchematic);
   docMetaRuleEl.classList.toggle('hidden', !hasSchematic);
   btnExportStudio.disabled = !hasSchematic;
+  btnReplace.disabled = !hasSchematic;
+  updateReplaceBadge();
   if (!hasSchematic) {
+    slicePillEl.classList.add('hidden');
+    matPillEl.classList.add('hidden');
+    matHighlightBarEl.classList.add('hidden');
+    matProgressWrapEl.classList.add('hidden');
+    invCountBadgeEl.textContent = '0';
     renderStatsEl.textContent = '';
     invSummaryEl.textContent = 'No schematic loaded';
     invListEl.innerHTML = '<div class="empty-note">Open a schematic file to inspect its containers and inventories.</div>';
@@ -429,8 +490,50 @@ function setLoadedChromeVisible(hasSchematic: boolean): void {
   }
 }
 
-function applyLoadedSchematic(loaded: LoadedSchematic, preset: CameraPreset = 'iso-ne'): void {
+function updateReplaceBadge(): void {
+  const n = activeReplacements.length;
+  replaceCountBadgeEl.textContent = String(n);
+  replaceCountBadgeEl.classList.toggle('hidden', n === 0);
+  btnReplace.classList.toggle('active', n > 0);
+}
+
+function recountNonAirBlocks(loaded: LoadedSchematic): number {
+  const { blocks, palette } = loaded.schematic;
+  let count = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const pIdx = blocks[i];
+    if (pIdx !== 0 && shortName(palette[pIdx].name) !== 'air') count++;
+  }
+  return count;
+}
+
+function applyActiveReplacements(persist = true): void {
+  if (!currentLoaded || !engine) return;
+  currentLoaded.schematic.palette = applyPaletteReplacements(originalPalette, activeReplacements);
+  currentLoaded.nonAirBlocks = recountNonAirBlocks(currentLoaded);
+  currentLoaded.materials = computeMaterialList(currentLoaded.schematic);
+  updateReplaceBadge();
+  engine.rebuildGeometry();
+  refreshMaterialHighlightAndList();
+  renderActiveReplacementsList();
+  if (persist) {
+    void updateSavedReplacements(activeReplacements);
+  }
+}
+
+function applyLoadedSchematic(
+  loaded: LoadedSchematic,
+  preset: CameraPreset = 'iso-ne',
+  initialReplacements: BlockReplacementRule[] = []
+): void {
   currentLoaded = loaded;
+  originalPalette = loaded.schematic.palette.map((st) => ({ ...st, properties: { ...st.properties } }));
+  activeReplacements = [...initialReplacements];
+  if (activeReplacements.length > 0) {
+    loaded.schematic.palette = applyPaletteReplacements(originalPalette, activeReplacements);
+    loaded.nonAirBlocks = recountNonAirBlocks(loaded);
+    loaded.materials = computeMaterialList(loaded.schematic);
+  }
   highlightedMaterialKey = null;
   highlightedMaterialLabel = '';
   highlightedMaterialCount = 0;
@@ -849,11 +952,25 @@ function renderMaterialsList(): void {
     name.textContent = m.variantLabel;
     left.appendChild(name);
 
+    const right = document.createElement('div');
+    right.className = 'mat-right';
+
+    const swapBtn = document.createElement('button');
+    swapBtn.type = 'button';
+    swapBtn.className = 'mat-swap-btn';
+    swapBtn.textContent = 'Swap';
+    swapBtn.title = `Replace ${m.variantLabel} with another 1.12.2 block`;
+    swapBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openReplaceModal(m);
+    });
+
     const cnt = document.createElement('span');
     cnt.className = 'mat-count';
     cnt.textContent = m.stacks ? `${m.count.toLocaleString()} (${m.stacks})` : m.count.toLocaleString();
 
-    row.append(left, cnt);
+    right.append(swapBtn, cnt);
+    row.append(left, right);
     frag.appendChild(row);
   }
   matListEl.appendChild(frag);
@@ -1000,6 +1117,260 @@ function isExportModalOpen(): boolean {
   return !exportModalBackdropEl.classList.contains('hidden');
 }
 
+function isControlsModalOpen(): boolean {
+  return !controlsModalBackdropEl.classList.contains('hidden');
+}
+
+function isReplaceModalOpen(): boolean {
+  return !replaceModalBackdropEl.classList.contains('hidden');
+}
+
+function syncPreferencesUI(): void {
+  const mode = userPrefs.navigationMode;
+  const speed = userPrefs.flySpeed;
+  const hk = userPrefs.hotkeys;
+
+  engine?.setNavigationMode(mode);
+  engine?.setFlySpeed(speed);
+  engine?.setHotkeys(hk);
+
+  btnNavModeMc.classList.toggle('active', mode === 'minecraft');
+  btnNavModeBlender.classList.toggle('active', mode === 'blender');
+  btnNavMode.textContent = mode === 'blender' ? 'Blender' : 'MC Fly';
+  btnNavMode.classList.toggle('active', mode === 'blender');
+  navModeDescEl.textContent =
+    mode === 'blender'
+      ? `Blender Static Mode: Left/Middle drag orbits around the build pivot, Right or Shift+drag pans, Scroll zooms. ${formatKeyCode(hk.flyLeft)}/${formatKeyCode(hk.flyRight)} orbit, ${formatKeyCode(hk.flyForward)}/${formatKeyCode(hk.flyBackward)} zoom, ${formatKeyCode(hk.flyUp)}/${formatKeyCode(hk.flyDown)} raise/lower pivot. Numpad 1/3/7/5 snap views.`
+      : `Minecraft Free-Fly Mode: ${formatKeyCode(hk.flyForward)}${formatKeyCode(hk.flyLeft)}${formatKeyCode(hk.flyBackward)}${formatKeyCode(hk.flyRight)} + ${formatKeyCode(hk.flyUp)}/${formatKeyCode(hk.flyDown)} fly freely in 3D space at ${speed.toFixed(1)}× speed. Left drag orbits, Right or Shift+drag pans, Scroll dollies.`;
+
+  sliderFlySpeed.value = String(Math.round(speed * 100));
+  valFlySpeedEl.textContent = `${speed.toFixed(1)}×`;
+
+  // Refresh dynamic shortcuts popover & tooltips from live cookie hotkeys
+  const moveKeys = `${formatKeyCode(hk.flyForward)}${formatKeyCode(hk.flyLeft)}${formatKeyCode(hk.flyBackward)}${formatKeyCode(hk.flyRight)} + ${formatKeyCode(hk.flyUp)}/${formatKeyCode(hk.flyDown)}`;
+  const moveDesc = mode === 'blender' ? 'Static orbit / zoom / pivot' : `Free-fly (${speed.toFixed(1)}× speed)`;
+  shortcutsGridEl.innerHTML = `
+    <kbd>${mode === 'blender' ? 'LMB / MMB drag' : 'LMB drag'}</kbd><span>Orbit camera</span>
+    <kbd>RMB / Shift drag</kbd><span>Pan camera</span>
+    <kbd>Scroll</kbd><span>Zoom / dolly</span>
+    <kbd>${escapeHtml(moveKeys)}</kbd><span>${escapeHtml(moveDesc)}</span>
+    <kbd>${escapeHtml(formatKeyCode(hk.presetNE))} ${escapeHtml(formatKeyCode(hk.presetSW))} ${escapeHtml(formatKeyCode(hk.presetFront))} ${escapeHtml(formatKeyCode(hk.presetTop))}</kbd><span>NE, SW, Front, Top view</span>
+    <kbd>${escapeHtml(formatKeyCode(hk.fitView))}</kbd><span>Fit build to view</span>
+    <kbd>${escapeHtml(formatKeyCode(hk.toggleSpin))}</kbd><span>Toggle turntable spin</span>
+    <kbd>${escapeHtml(formatKeyCode(hk.layerDown))} / ${escapeHtml(formatKeyCode(hk.layerUp))}</kbd><span>Step Y layer down / up</span>
+    <kbd>${escapeHtml(formatKeyCode(hk.toggleOrtho))} / ${escapeHtml(formatKeyCode(hk.toggleGrid))} / ${escapeHtml(formatKeyCode(hk.toggleChests))}</kbd><span>Ortho, Grid, Containers</span>
+    <kbd>${escapeHtml(formatKeyCode(hk.openStudio))} / ${escapeHtml(formatKeyCode(hk.openReplace))} / ${escapeHtml(formatKeyCode(hk.openExport))}</kbd><span>Studio, Replace, Export</span>
+    <kbd>Esc</kbd><span>Close dialog / step back</span>
+  `;
+
+  btnStudio.title = `Lighting, shadows & studio backdrop [${formatKeyCode(hk.openStudio)}]`;
+  btnReplace.title = `Replace blocks with other 1.12.2 blocks [${formatKeyCode(hk.openReplace)}]`;
+  btnExportStudio.title = `Render & export PNG, 4-View sheet, or inventories [${formatKeyCode(hk.openExport)}]`;
+  toggleSidebarBtn.title = `Toggle inspector panel [${formatKeyCode(hk.toggleInspector)}]`;
+  if (!isHoveringBlock) {
+    hoverReadoutEl.textContent = defaultHint();
+  }
+}
+
+function renderHotkeysEditor(): void {
+  hotkeysEditorListEl.innerHTML = '';
+  const groups: Array<'Movement' | 'Camera' | 'Tools & Layers'> = ['Movement', 'Camera', 'Tools & Layers'];
+  for (const grp of groups) {
+    const hdr = document.createElement('div');
+    hdr.className = 'hotkey-group-label';
+    hdr.textContent = grp;
+    hotkeysEditorListEl.appendChild(hdr);
+
+    for (const meta of HOTKEY_META.filter((m) => m.group === grp)) {
+      const row = document.createElement('div');
+      row.className = 'hotkey-row';
+      const lbl = document.createElement('span');
+      lbl.textContent = meta.label;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `hotkey-bind-btn${listeningHotkeyAction === meta.action ? ' listening' : ''}`;
+      btn.textContent =
+        listeningHotkeyAction === meta.action ? 'Press key…' : formatKeyCode(userPrefs.hotkeys[meta.action]);
+      btn.addEventListener('click', () => {
+        listeningHotkeyAction = listeningHotkeyAction === meta.action ? null : meta.action;
+        renderHotkeysEditor();
+      });
+      row.append(lbl, btn);
+      hotkeysEditorListEl.appendChild(row);
+    }
+  }
+}
+
+function openControlsModal(): void {
+  listeningHotkeyAction = null;
+  syncPreferencesUI();
+  renderHotkeysEditor();
+  controlsModalBackdropEl.classList.remove('hidden');
+  studioPopoverEl.classList.add('hidden');
+  shortcutsPopoverEl.classList.add('hidden');
+  btnStudio.classList.remove('active');
+  btnShortcuts.classList.remove('active');
+}
+
+function closeControlsModal(): void {
+  listeningHotkeyAction = null;
+  controlsModalBackdropEl.classList.add('hidden');
+}
+
+function updateReplacePreviewBar(): void {
+  if (!selectedReplaceSource || !selectedReplaceTarget) {
+    replacePreviewLabelEl.textContent = selectedReplaceSource
+      ? `Replacing ${selectedReplaceSource.variantLabel} → choose a 1.12.2 target block`
+      : 'Select a source block from your schematic and a replacement block';
+    btnApplyReplace.disabled = true;
+    return;
+  }
+  replacePreviewLabelEl.innerHTML = '';
+  replacePreviewLabelEl.appendChild(makeItemSprite(selectedReplaceSource.iconItemId, selectedReplaceSource.iconDamage));
+  const sName = document.createElement('strong');
+  sName.textContent = selectedReplaceSource.variantLabel;
+  replacePreviewLabelEl.appendChild(sName);
+  replacePreviewLabelEl.appendChild(document.createTextNode(' → '));
+  replacePreviewLabelEl.appendChild(makeItemSprite(selectedReplaceTarget.iconItemId, selectedReplaceTarget.iconDamage));
+  const tName = document.createElement('strong');
+  tName.textContent = selectedReplaceTarget.label;
+  replacePreviewLabelEl.appendChild(tName);
+  btnApplyReplace.disabled = false;
+}
+
+function renderReplaceSourceList(): void {
+  replaceSourceListEl.innerHTML = '';
+  if (!currentLoaded) return;
+  const q = replaceSourceSearchEl.value.trim().toLowerCase();
+  // List all materials from the ORIGINAL schematic so users can also re-map already swapped sources cleanly
+  const origSchem = { ...currentLoaded.schematic, palette: originalPalette };
+  const mats = computeMaterialList(origSchem);
+  const filtered = q
+    ? mats.filter((m) => m.variantLabel.toLowerCase().includes(q) || m.blockId.toLowerCase().includes(q))
+    : mats;
+
+  if (filtered.length === 0) {
+    replaceSourceListEl.innerHTML = '<div class="empty-note">No matching schematic blocks.</div>';
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const m of filtered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `picker-item${selectedReplaceSource?.key === m.key ? ' selected' : ''}`;
+    btn.addEventListener('click', () => {
+      selectedReplaceSource = m;
+      renderReplaceSourceList();
+      updateReplacePreviewBar();
+    });
+    const left = document.createElement('div');
+    left.className = 'picker-item-left';
+    left.appendChild(makeItemSprite(m.iconItemId, m.iconDamage));
+    const nm = document.createElement('span');
+    nm.className = 'picker-item-name';
+    nm.textContent = m.variantLabel;
+    left.appendChild(nm);
+
+    const meta = document.createElement('span');
+    meta.className = 'picker-item-meta';
+    const existingRule = activeReplacements.find((r) => r.sourceKey === m.key);
+    meta.textContent = existingRule ? `→ ${existingRule.targetLabel}` : `${m.count.toLocaleString()}`;
+    btn.append(left, meta);
+    frag.appendChild(btn);
+  }
+  replaceSourceListEl.appendChild(frag);
+}
+
+function renderReplaceTargetList(): void {
+  replaceTargetListEl.innerHTML = '';
+  const q = replaceTargetSearchEl.value.trim().toLowerCase();
+  const catalog = getReplacementCatalog112();
+  const filtered = q
+    ? catalog.filter(
+        (t) =>
+          t.label.toLowerCase().includes(q) ||
+          t.blockId.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q)
+      )
+    : catalog;
+
+  if (filtered.length === 0) {
+    replaceTargetListEl.innerHTML = '<div class="empty-note">No matching 1.12.2 blocks.</div>';
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const t of filtered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `picker-item${selectedReplaceTarget?.id === t.id ? ' selected' : ''}`;
+    btn.addEventListener('click', () => {
+      selectedReplaceTarget = t;
+      renderReplaceTargetList();
+      updateReplacePreviewBar();
+    });
+    const left = document.createElement('div');
+    left.className = 'picker-item-left';
+    left.appendChild(makeItemSprite(t.iconItemId, t.iconDamage));
+    const nm = document.createElement('span');
+    nm.className = 'picker-item-name';
+    nm.textContent = t.label;
+    left.appendChild(nm);
+
+    const cat = document.createElement('span');
+    cat.className = 'picker-item-meta';
+    cat.textContent = t.category;
+    btn.append(left, cat);
+    frag.appendChild(btn);
+  }
+  replaceTargetListEl.appendChild(frag);
+}
+
+function renderActiveReplacementsList(): void {
+  activeReplacementsWrapEl.classList.toggle('hidden', activeReplacements.length === 0);
+  activeReplacementsListEl.innerHTML = '';
+  for (let i = 0; i < activeReplacements.length; i++) {
+    const rule = activeReplacements[i];
+    const chip = document.createElement('span');
+    chip.className = 'replace-chip';
+    chip.appendChild(makeItemSprite(rule.sourceIconId, rule.sourceIconDamage));
+    chip.appendChild(document.createTextNode(`${rule.sourceLabel} → `));
+    chip.appendChild(makeItemSprite(rule.targetIconId, rule.targetIconDamage));
+    chip.appendChild(document.createTextNode(rule.targetLabel));
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'replace-chip-remove';
+    rm.title = `Remove replacement for ${rule.sourceLabel}`;
+    rm.textContent = '×';
+    rm.addEventListener('click', () => {
+      activeReplacements.splice(i, 1);
+      applyActiveReplacements(true);
+      renderReplaceSourceList();
+    });
+    chip.appendChild(rm);
+    activeReplacementsListEl.appendChild(chip);
+  }
+}
+
+function openReplaceModal(preselectSource?: MaterialEntry): void {
+  if (!currentLoaded) return;
+  selectedReplaceSource = preselectSource ?? selectedReplaceSource;
+  replaceSourceSearchEl.value = '';
+  replaceTargetSearchEl.value = '';
+  renderReplaceSourceList();
+  renderReplaceTargetList();
+  renderActiveReplacementsList();
+  updateReplacePreviewBar();
+  replaceModalBackdropEl.classList.remove('hidden');
+  studioPopoverEl.classList.add('hidden');
+  btnStudio.classList.remove('active');
+}
+
+function closeReplaceModal(): void {
+  replaceModalBackdropEl.classList.add('hidden');
+}
+
 function openExportModal(mode: 'single' | 'sheet' | 'inventories' = 'single'): void {
   setExportMode(mode);
   chkExportTransparent.checked = engine?.getStudioSettings().backdrop === 'transparent';
@@ -1076,12 +1447,99 @@ function wireUI(): void {
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
       applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name), 'iso-ne');
+      void saveLastSchematic({ fileName: f.name, bytes, savedAt: Date.now(), replacements: [] });
       showToast(`Loaded ${f.name}`);
     } catch (err) {
       showNotice(`Could not open ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       fileInput.value = '';
     }
+  });
+
+  document.getElementById('btn-close-schem')!.addEventListener('click', () => {
+    currentLoaded = null;
+    originalPalette = [];
+    activeReplacements = [];
+    highlightedMaterialKey = null;
+    engine?.clearLoadedSchematic();
+    setLoadedChromeVisible(false);
+    void clearLastSchematic();
+    showToast('Closed schematic');
+  });
+
+  // Controls, Movement Mode, Fly Speed & Cookie Hotkeys Modal
+  btnControls.addEventListener('click', () => openControlsModal());
+  document.getElementById('btn-shortcuts-edit')!.addEventListener('click', () => openControlsModal());
+  document.getElementById('controls-modal-close')!.addEventListener('click', () => closeControlsModal());
+  document.getElementById('controls-modal-done')!.addEventListener('click', () => closeControlsModal());
+  controlsModalBackdropEl.addEventListener('click', (e) => {
+    if (e.target === controlsModalBackdropEl) closeControlsModal();
+  });
+
+  const setNavigationMode = (mode: NavigationMode) => {
+    userPrefs.navigationMode = mode;
+    saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed);
+    syncPreferencesUI();
+  };
+  btnNavModeMc.addEventListener('click', () => setNavigationMode('minecraft'));
+  btnNavModeBlender.addEventListener('click', () => setNavigationMode('blender'));
+  btnNavMode.addEventListener('click', () => {
+    const next: NavigationMode = userPrefs.navigationMode === 'blender' ? 'minecraft' : 'blender';
+    setNavigationMode(next);
+    showToast(next === 'blender' ? 'Blender static movement enabled' : 'Minecraft free-fly movement enabled');
+  });
+
+  sliderFlySpeed.addEventListener('input', () => {
+    userPrefs.flySpeed = Math.max(0.2, Math.min(5.0, Number(sliderFlySpeed.value) / 100));
+    saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed);
+    syncPreferencesUI();
+  });
+
+  document.getElementById('btn-reset-hotkeys')!.addEventListener('click', () => {
+    userPrefs.hotkeys = { ...DEFAULT_HOTKEYS };
+    listeningHotkeyAction = null;
+    saveHotkeysCookie(userPrefs.hotkeys);
+    syncPreferencesUI();
+    renderHotkeysEditor();
+    showToast('Hotkeys reset to defaults');
+  });
+
+  // Block Replacer Modal
+  btnReplace.addEventListener('click', () => openReplaceModal());
+  document.getElementById('btn-mat-replace')!.addEventListener('click', () => openReplaceModal());
+  document.getElementById('replace-modal-close')!.addEventListener('click', () => closeReplaceModal());
+  document.getElementById('replace-modal-done')!.addEventListener('click', () => closeReplaceModal());
+  replaceModalBackdropEl.addEventListener('click', (e) => {
+    if (e.target === replaceModalBackdropEl) closeReplaceModal();
+  });
+  replaceSourceSearchEl.addEventListener('input', () => renderReplaceSourceList());
+  replaceTargetSearchEl.addEventListener('input', () => renderReplaceTargetList());
+  btnApplyReplace.addEventListener('click', () => {
+    if (!selectedReplaceSource || !selectedReplaceTarget) return;
+    const rule: BlockReplacementRule = {
+      sourceKey: selectedReplaceSource.key,
+      sourceLabel: selectedReplaceSource.variantLabel,
+      sourceIconId: selectedReplaceSource.iconItemId,
+      sourceIconDamage: selectedReplaceSource.iconDamage,
+      targetId: selectedReplaceTarget.id,
+      targetBlockId: selectedReplaceTarget.blockId,
+      targetProps: { ...selectedReplaceTarget.properties },
+      targetLabel: selectedReplaceTarget.label,
+      targetIconId: selectedReplaceTarget.iconItemId,
+      targetIconDamage: selectedReplaceTarget.iconDamage,
+    };
+    const existingIdx = activeReplacements.findIndex((r) => r.sourceKey === rule.sourceKey);
+    if (existingIdx >= 0) activeReplacements[existingIdx] = rule;
+    else activeReplacements.push(rule);
+    applyActiveReplacements(true);
+    renderReplaceSourceList();
+    showToast(`Replaced ${rule.sourceLabel} → ${rule.targetLabel}`);
+  });
+  document.getElementById('btn-reset-replacements')!.addEventListener('click', () => {
+    activeReplacements = [];
+    applyActiveReplacements(true);
+    renderReplaceSourceList();
+    showToast('Reset all block replacements');
   });
 
   document.getElementById('fallback-dismiss')!.addEventListener('click', () => {
@@ -1214,6 +1672,7 @@ function wireUI(): void {
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
       applyLoadedSchematic(loadSchematicFromBytes(bytes, f.name), 'iso-ne');
+      void saveLastSchematic({ fileName: f.name, bytes, savedAt: Date.now(), replacements: [] });
       showToast(`Loaded ${f.name}`);
     } catch (err) {
       showNotice(`Could not read ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
@@ -1392,8 +1851,36 @@ function wireUI(): void {
   document.getElementById('slice-pill-exit')!.addEventListener('click', resetSliceBounds);
   document.getElementById('btn-reset-slice')!.addEventListener('click', resetSliceBounds);
 
-  // Builder keyboard shortcuts
+  // Customizable builder keyboard shortcuts (stored in cookies) + Blender Numpad views
   window.addEventListener('keydown', (e) => {
+    // Capture key when user is rebinding a hotkey inside Controls modal
+    if (listeningHotkeyAction && isControlsModalOpen()) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        listeningHotkeyAction = null;
+        renderHotkeysEditor();
+        return;
+      }
+      const newCode = e.code;
+      if (newCode) {
+        // Swap cleanly if another action already used this key
+        const prevCode = userPrefs.hotkeys[listeningHotkeyAction];
+        for (const act of Object.keys(userPrefs.hotkeys) as HotkeyAction[]) {
+          if (act !== listeningHotkeyAction && userPrefs.hotkeys[act] === newCode) {
+            userPrefs.hotkeys[act] = prevCode;
+          }
+        }
+        userPrefs.hotkeys[listeningHotkeyAction] = newCode;
+        saveHotkeysCookie(userPrefs.hotkeys);
+        listeningHotkeyAction = null;
+        syncPreferencesUI();
+        renderHotkeysEditor();
+        showToast(`Bound key: ${formatKeyCode(newCode)}`);
+      }
+      return;
+    }
+
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
     if (modal.isOpen()) return;
@@ -1404,6 +1891,20 @@ function wireUI(): void {
       }
       return;
     }
+    if (isControlsModalOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeControlsModal();
+      }
+      return;
+    }
+    if (isReplaceModalOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeReplaceModal();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (!studioPopoverEl.classList.contains('hidden')) toggleStudio(false);
       else if (!shortcutsPopoverEl.classList.contains('hidden')) toggleShortcuts(false);
@@ -1411,37 +1912,66 @@ function wireUI(): void {
     }
     if (e.key === '?') {
       toggleShortcuts();
-    } else if (e.key === 'l' || e.key === 'L') {
+      return;
+    }
+
+    // Blender Numpad quick-view snaps when in Blender Static mode
+    if (userPrefs.navigationMode === 'blender' && currentLoaded) {
+      if (e.code === 'Numpad1') {
+        engine?.setPreset('front', true);
+        return;
+      } else if (e.code === 'Numpad3') {
+        engine?.setPreset('right', true);
+        return;
+      } else if (e.code === 'Numpad7') {
+        engine?.setPreset('top', true);
+        return;
+      } else if (e.code === 'Numpad5') {
+        btnOrtho.click();
+        return;
+      } else if (e.code === 'NumpadDecimal') {
+        engine?.fitView(true);
+        return;
+      }
+    }
+
+    const hk = userPrefs.hotkeys;
+    const code = e.code;
+    if (code === hk.openStudio) {
       toggleStudio();
-    } else if (e.key === 'e' || e.key === 'E') {
+    } else if (code === hk.openReplace) {
+      if (currentLoaded) openReplaceModal();
+    } else if (code === hk.openExport) {
       if (currentLoaded) openExportModal('single');
-    } else if (e.key === 'i' || e.key === 'I') {
+    } else if (code === hk.toggleInspector) {
       setSidebarOpen(sidebarEl.classList.contains('hidden'));
-    } else if (e.key === '[' || e.key === ']') {
+    } else if (!currentLoaded) {
+      return;
+    } else if (code === hk.layerDown || code === hk.layerUp) {
       if (layerMode === 'range') {
         setLayerMode('single', false);
         engine?.setGhostBelow(chkGhostBelow.checked);
       }
-      setSteppedY(Number(sliderSingleY.value) + (e.key === ']' ? 1 : -1));
-    } else if (e.key === '1') {
+      setSteppedY(Number(sliderSingleY.value) + (code === hk.layerUp ? 1 : -1));
+    } else if (code === hk.presetNE) {
       engine?.setPreset('iso-ne', true);
-    } else if (e.key === '2') {
+    } else if (code === hk.presetSW) {
       engine?.setPreset('iso-sw', true);
-    } else if (e.key === '3') {
+    } else if (code === hk.presetFront) {
       engine?.setPreset('front', true);
-    } else if (e.key === '4') {
+    } else if (code === hk.presetTop) {
       engine?.setPreset('top', true);
-    } else if (e.key === 'r' || e.key === 'R') {
+    } else if (code === hk.fitView) {
       engine?.fitView(true);
-    } else if (e.key === 't' || e.key === 'T') {
+    } else if (code === hk.toggleSpin) {
       btnSpin.click();
-    } else if (e.key === 'o' || e.key === 'O') {
+    } else if (code === hk.toggleOrtho) {
       btnOrtho.click();
-    } else if (e.key === 'g' || e.key === 'G') {
+    } else if (code === hk.toggleGrid) {
       btnGrid.click();
-    } else if (e.key === 'a' || e.key === 'A') {
+    } else if (code === hk.toggleAxes) {
       btnAxes.click();
-    } else if (e.key === 'c' || e.key === 'C') {
+    } else if (code === hk.toggleChests) {
       btnContainers.click();
     }
   });
@@ -1528,7 +2058,7 @@ async function init(): Promise<void> {
       onCameraChange: (yaw) => updateCompass(yaw),
       onPresetChange: (preset) => updateActivePresetUI(preset),
       onTurntableChange: (active) => btnSpin.classList.toggle('active', active),
-      isInputBlocked: () => modal.isOpen() || isExportModalOpen(),
+      isInputBlocked: () => modal.isOpen() || isExportModalOpen() || isControlsModalOpen() || isReplaceModalOpen(),
       onStatsChange: (stats) => {
         lastStats = stats;
         renderFooterStats();
@@ -1570,6 +2100,7 @@ async function init(): Promise<void> {
 
   updateBackendUI(engine.backendMode, engine.webglFallbackReason);
   syncStudioUI(engine.getStudioSettings());
+  syncPreferencesUI();
   wireUI();
 
   // Start inspector drawer collapsed on narrow mobile/tablet viewports so the 3D stage is unobstructed
@@ -1584,8 +2115,25 @@ async function init(): Promise<void> {
     const bytes = new Uint8Array(await res.arrayBuffer());
     applyLoadedSchematic(loadSchematicFromBytes(bytes, fileUrl.split('/').pop() || 'schematic'), preset);
   } else {
-    setLoadedChromeVisible(false);
-    engine.renderNow();
+    // Remember and auto-restore the last uploaded schematic across browser restarts!
+    const remembered = !isHeadless ? await loadLastSchematic() : null;
+    if (remembered) {
+      try {
+        applyLoadedSchematic(
+          loadSchematicFromBytes(remembered.bytes, remembered.fileName),
+          preset,
+          remembered.replacements ?? []
+        );
+        showToast(`Restored ${remembered.fileName}`);
+      } catch {
+        void clearLastSchematic();
+        setLoadedChromeVisible(false);
+        engine.renderNow();
+      }
+    } else {
+      setLoadedChromeVisible(false);
+      engine.renderNow();
+    }
   }
 
   if (params.get('ortho') === '1') {

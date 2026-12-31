@@ -160,7 +160,8 @@ export function resolveItemIconCoords(
     return tryKey(`blocks/wool_colored_${c}`) ?? icons.missing;
   }
   if (s === 'planks' || s === 'wooden_slab' || s === 'double_wooden_slab') {
-    const w = WOOD_112[damage % 6] ?? 'oak';
+    const rawW = WOOD_112[damage % 6] ?? 'oak';
+    const w = rawW === 'dark_oak' ? 'big_oak' : rawW;
     return tryKey(`blocks/planks_${w}`) ?? icons.missing;
   }
   if (s === 'stone') {

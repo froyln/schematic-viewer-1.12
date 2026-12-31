@@ -16,6 +16,7 @@ export * from './formats';
 export * from './actualState112';
 export * from './inventories';
 export * from './demoBuilder';
+export * from './blockReplacer';
 
 export interface LoadedSchematic {
   schematic: Schematic;

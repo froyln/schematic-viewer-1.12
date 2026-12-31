@@ -42,6 +42,9 @@
           <div id="doc-meta" class="doc-meta hide-xs hidden">
             <span id="schem-title" class="doc-name"></span>
             <span id="schem-dims" class="doc-dims"></span>
+            <button id="btn-close-schem" class="doc-close-btn" type="button" title="Close schematic and clear saved file">
+              ×
+            </button>
           </div>
         </div>
 
@@ -65,6 +68,23 @@
             title="Lighting, shadows &amp; studio backdrop [L]"
           >
             Studio
+          </button>
+          <button
+            class="ctrl-btn"
+            id="btn-replace"
+            type="button"
+            disabled
+            title="Replace blocks with other 1.12.2 blocks [B]"
+          >
+            Replace <span id="replace-count-badge" class="btn-badge hidden">0</span>
+          </button>
+          <button
+            class="ctrl-btn"
+            id="btn-controls"
+            type="button"
+            title="Movement mode (Blender / Minecraft), fly speed &amp; hotkeys"
+          >
+            Controls
           </button>
           <button
             class="ctrl-btn"
@@ -264,6 +284,15 @@
             <button class="dock-btn" id="btn-containers" type="button" title="Outline all containers in 3D [C]">
               Chests
             </button>
+            <span class="dock-sep"></span>
+            <button
+              class="dock-btn"
+              id="btn-nav-mode"
+              type="button"
+              title="Switch between Minecraft Free-Fly and Blender Static movement"
+            >
+              MC Fly
+            </button>
             <span class="dock-sep hide-touch"></span>
             <button
               class="dock-btn hide-touch"
@@ -276,22 +305,13 @@
             </button>
           </div>
 
-          <!-- Compact Keyboard Shortcuts Popover -->
+          <!-- Compact Keyboard Shortcuts Popover (auto-populated from user cookie hotkeys) -->
           <div id="shortcuts-popover" class="shortcuts-popover hidden" role="dialog" aria-label="Keyboard shortcuts">
-            <div class="shortcuts-title">Controls &amp; shortcuts</div>
-            <div class="shortcuts-grid">
-              <kbd>LMB drag</kbd><span>Orbit camera</span>
-              <kbd>RMB / Shift</kbd><span>Pan camera</span>
-              <kbd>Scroll</kbd><span>Zoom / dolly</span>
-              <kbd>WASD + Space/Shift</kbd><span>Free-fly camera</span>
-              <kbd>1 2 3 4</kbd><span>NE, SW, Front, Top view</span>
-              <kbd>R</kbd><span>Fit build to view</span>
-              <kbd>T</kbd><span>Toggle turntable spin</span>
-              <kbd>[ / ]</kbd><span>Step Y layer down / up</span>
-              <kbd>O / G / C</kbd><span>Toggle Ortho, Grid, Containers</span>
-              <kbd>L / E</kbd><span>Open Studio / Export modal</span>
-              <kbd>Esc</kbd><span>Close dialog / step back</span>
+            <div class="shortcuts-head">
+              <div class="shortcuts-title">Controls &amp; shortcuts</div>
+              <button id="btn-shortcuts-edit" class="link-btn" type="button">Edit hotkeys</button>
             </div>
+            <div id="shortcuts-grid" class="shortcuts-grid"></div>
           </div>
 
           <!-- Quiet bottom status strip -->
@@ -442,6 +462,7 @@
           <div id="tab-materials" class="tab-pane">
             <div class="pane-head">
               <input id="mat-search" class="field" type="search" placeholder="Search materials" />
+              <button class="ctrl-btn" id="btn-mat-replace" type="button" title="Replace blocks in schematic">Swap</button>
               <button class="ctrl-btn" id="btn-export-csv" type="button">CSV</button>
             </div>
             <div id="mat-progress-wrap" class="mat-progress-wrap hidden">
@@ -467,6 +488,96 @@
           </div>
         </aside>
       </main>
+    </div>
+
+    <!-- Controls, Movement Mode, Fly Speed & Hotkeys Modal (Stored in Cookies) -->
+    <div id="controls-modal-backdrop" class="modal-backdrop hidden">
+      <div class="studio-modal studio-modal-lg" id="controls-modal" role="dialog" aria-modal="true" aria-labelledby="controls-modal-title">
+        <div class="studio-modal-head">
+          <div>
+            <h2 id="controls-modal-title" class="studio-modal-title">Controls, Movement &amp; Hotkeys</h2>
+            <div class="studio-modal-sub">Preferences and custom hotkeys are saved automatically in browser cookies</div>
+          </div>
+          <button id="controls-modal-close" class="notice-close" type="button" aria-label="Close controls settings">×</button>
+        </div>
+
+        <div class="studio-modal-body controls-modal-body">
+          <div class="export-field">
+            <span class="studio-label">Camera movement style</span>
+            <div class="seg-group seg-full" role="group" aria-label="Camera movement style">
+              <button class="seg-btn active" id="nav-mode-minecraft" type="button">Minecraft (Free-Fly)</button>
+              <button class="seg-btn" id="nav-mode-blender" type="button">Blender (Static Orbit)</button>
+            </div>
+            <div id="nav-mode-desc" class="controls-hint mt-8"></div>
+          </div>
+
+          <div class="export-field">
+            <div class="slider-head">
+              <span class="studio-label mb-0">Fly &amp; movement speed</span>
+              <span id="val-fly-speed" class="mono-val">1.0×</span>
+            </div>
+            <input id="slider-fly-speed" type="range" min="20" max="500" step="10" value="100" class="slider" />
+          </div>
+
+          <div class="export-field">
+            <div class="group-row">
+              <span class="studio-label mb-0">Custom hotkeys (click any key to rebind)</span>
+              <button id="btn-reset-hotkeys" class="link-btn" type="button">Reset defaults</button>
+            </div>
+            <div id="hotkeys-editor-list" class="hotkeys-list mt-8"></div>
+          </div>
+        </div>
+
+        <div class="studio-modal-foot">
+          <span class="cookie-note">Stored in browser cookies</span>
+          <button id="controls-modal-done" class="ctrl-btn ctrl-primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Block Replacer Modal (Schematic Preview-style live palette block swapping) -->
+    <div id="replace-modal-backdrop" class="modal-backdrop hidden">
+      <div class="studio-modal studio-modal-lg" id="replace-modal" role="dialog" aria-modal="true" aria-labelledby="replace-modal-title">
+        <div class="studio-modal-head">
+          <div>
+            <h2 id="replace-modal-title" class="studio-modal-title">Replace Blocks</h2>
+            <div class="studio-modal-sub">Swap any block in the schematic with another 1.12.2 block — non-destructive &amp; live</div>
+          </div>
+          <button id="replace-modal-close" class="notice-close" type="button" aria-label="Close block replacer">×</button>
+        </div>
+
+        <div class="studio-modal-body replace-modal-body">
+          <div class="replace-columns">
+            <div class="replace-col">
+              <label class="studio-label" for="replace-source-search">1. Block to replace (in schematic)</label>
+              <input id="replace-source-search" class="field" type="search" placeholder="Filter schematic blocks…" />
+              <div id="replace-source-list" class="picker-list mt-8"></div>
+            </div>
+            <div class="replace-col">
+              <label class="studio-label" for="replace-target-search">2. Replace with (1.12.2 block)</label>
+              <input id="replace-target-search" class="field" type="search" placeholder="Search wool, concrete, stairs, air…" />
+              <div id="replace-target-list" class="picker-list mt-8"></div>
+            </div>
+          </div>
+
+          <div class="replace-action-bar">
+            <div id="replace-preview-label" class="replace-preview-label">Select a source block and a replacement block</div>
+            <button id="btn-apply-replace" class="ctrl-btn ctrl-primary" type="button" disabled>Apply swap</button>
+          </div>
+
+          <div id="active-replacements-wrap" class="active-replacements hidden">
+            <div class="group-row">
+              <span class="studio-label mb-0">Active replacements</span>
+              <button id="btn-reset-replacements" class="link-btn" type="button">Reset all</button>
+            </div>
+            <div id="active-replacements-list" class="replacements-chips mt-8"></div>
+          </div>
+        </div>
+
+        <div class="studio-modal-foot">
+          <button id="replace-modal-done" class="ctrl-btn" type="button">Done</button>
+        </div>
+      </div>
     </div>
 
     <!-- Render Export Studio Modal -->

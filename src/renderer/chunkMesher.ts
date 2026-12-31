@@ -206,7 +206,7 @@ export function buildSchematicGeometry(
   for (let i = 1; i < palLen; i++) {
     const st = palette[i];
     const s = shortName(st.name);
-    if (hiddenBlocks && (hiddenBlocks.has(st.name) || hiddenBlocks.has(s))) {
+    if (s === 'air' || (hiddenBlocks && (hiddenBlocks.has(st.name) || hiddenBlocks.has(s)))) {
       palHidden[i] = 1;
       continue;
     }

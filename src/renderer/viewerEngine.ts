@@ -20,6 +20,11 @@ import {
   type StudioSettings,
 } from './studioPresets';
 import {
+  DEFAULT_HOTKEYS,
+  type HotkeyMap,
+  type NavigationMode,
+} from '../ui/preferences';
+import {
   isWebGLAvailable,
   WebGLRendererBackend,
   type RendererBackend,
@@ -78,6 +83,9 @@ export class SchematicViewerEngine {
   private turntable = false;
   private activePreset: CameraPreset | null = 'iso-ne';
   private studio: StudioSettings = { ...DEFAULT_STUDIO_SETTINGS };
+  private navigationMode: NavigationMode = 'minecraft';
+  private flySpeed = 1.0;
+  private hotkeys: HotkeyMap = { ...DEFAULT_HOTKEYS };
 
   private overlays: RenderOverlays = {
     showGrid: true,
@@ -222,6 +230,35 @@ export class SchematicViewerEngine {
     this.dirty = true;
   }
 
+  getNavigationMode(): NavigationMode {
+    return this.navigationMode;
+  }
+
+  setNavigationMode(mode: NavigationMode): void {
+    this.navigationMode = mode;
+    if (mode === 'blender' && this.camera.flyMode) {
+      // Lock camera smoothly back into static orbital pivot around current look target
+      const pos = this.camera.perspCamera.position;
+      this.camera.setExact(
+        [pos.x, pos.y, pos.z],
+        [this.camera.target.x, this.camera.target.y, this.camera.target.z]
+      );
+      this.dirty = true;
+    }
+  }
+
+  getFlySpeed(): number {
+    return this.flySpeed;
+  }
+
+  setFlySpeed(multiplier: number): void {
+    this.flySpeed = Math.max(0.2, Math.min(5.0, multiplier));
+  }
+
+  setHotkeys(map: HotkeyMap): void {
+    this.hotkeys = { ...map };
+  }
+
   private setActivePreset(preset: CameraPreset | null): void {
     if (this.activePreset !== preset) {
       this.activePreset = preset;
@@ -289,6 +326,44 @@ export class SchematicViewerEngine {
     this.setActivePreset(preset);
     this.camera.fitBounds(loaded.schematic.width, loaded.schematic.height, loaded.schematic.length, preset, false);
     this.rebuildGeometry();
+  }
+
+  clearLoadedSchematic(): void {
+    this.loaded = null;
+    this.geom = null;
+    this.ghostBelow = false;
+    this.setTurntable(false);
+    this.overlays.hoverPos = null;
+    this.overlays.selectedPos = null;
+    this.overlays.customHighlights = [];
+    this.overlays.containerPositions = [];
+    this.overlays.gridWidth = 8;
+    this.overlays.gridLength = 8;
+    this.overlays.gridY = 0;
+    const emptyLayer = {
+      positions: new Float32Array(0),
+      normals: new Float32Array(0),
+      uvs: new Float32Array(0),
+      colors: new Float32Array(0),
+      aoColors: new Float32Array(0),
+      indices: new Uint32Array(0),
+      quadCount: 0,
+    };
+    this.backend.setGeometry({
+      opaque: emptyLayer,
+      cutout: emptyLayer,
+      translucent: emptyLayer,
+      emissive: emptyLayer,
+      ghost: emptyLayer,
+      translucentCentroids: new Float32Array(0),
+      softwareQuads: [],
+      totalQuads: 0,
+      visibleBlocks: 0,
+      buildMs: 0,
+      bounds: { minX: 0, maxX: 8, minY: 0, maxY: 8, minZ: 0, maxZ: 8 },
+    });
+    this.backend.setSigns?.(null, { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 });
+    this.dirty = true;
   }
 
   private syncSlicedOverlays(): void {
@@ -730,10 +805,19 @@ export class SchematicViewerEngine {
 
       this.lastPointer = { x: e.clientX, y: e.clientY };
       this.dragMoved = false;
-      if (e.button === 2 || e.button === 1 || e.shiftKey) {
-        this.dragging = 'pan';
-      } else if (e.button === 0) {
-        this.dragging = 'orbit';
+      if (this.navigationMode === 'blender') {
+        // Blender static viewport controls: MMB or LMB = Orbit, Shift+MMB / Shift+LMB / RMB = Pan
+        if (e.button === 2 || e.shiftKey) {
+          this.dragging = 'pan';
+        } else if (e.button === 1 || e.button === 0) {
+          this.dragging = 'orbit';
+        }
+      } else {
+        if (e.button === 2 || e.button === 1 || e.shiftKey) {
+          this.dragging = 'pan';
+        } else if (e.button === 0) {
+          this.dragging = 'orbit';
+        }
       }
     });
 
@@ -879,21 +963,39 @@ export class SchematicViewerEngine {
       if (this.callbacks.isInputBlocked?.()) {
         this.keysDown.clear();
       } else {
-        // WASD + Space/Shift smooth camera flight
+        const hk = this.hotkeys;
         let fwd = 0,
           strafe = 0,
           vert = 0;
-        if (this.keysDown.has('KeyW')) fwd += 1;
-        if (this.keysDown.has('KeyS')) fwd -= 1;
-        if (this.keysDown.has('KeyD')) strafe += 1;
-        if (this.keysDown.has('KeyA')) strafe -= 1;
-        if (this.keysDown.has('Space') || this.keysDown.has('KeyE')) vert += 1;
-        if (this.keysDown.has('ShiftLeft') || this.keysDown.has('KeyQ')) vert -= 1;
+        if (this.keysDown.has(hk.flyForward)) fwd += 1;
+        if (this.keysDown.has(hk.flyBackward)) fwd -= 1;
+        if (this.keysDown.has(hk.flyRight)) strafe += 1;
+        if (this.keysDown.has(hk.flyLeft)) strafe -= 1;
+        if (this.keysDown.has(hk.flyUp)) vert += 1;
+        if (this.keysDown.has(hk.flyDown)) vert -= 1;
+
         if (fwd || strafe || vert) {
           this.setTurntable(false);
           this.setActivePreset(null);
-          const speed = Math.max(6, this.camera.distance * 0.65) * dt;
-          this.camera.moveFly(fwd, strafe, vert, speed);
+          if (this.navigationMode === 'blender') {
+            // Static Blender-style pivot movement: never enters free-fly!
+            // Left/Right orbit smoothly around static pivot, Forward/Backward zoom, Up/Down raise/lower pivot height
+            if (strafe) {
+              this.camera.yaw += strafe * 1.45 * this.flySpeed * dt;
+            }
+            if (fwd) {
+              const zoomFactor = Math.pow(0.45, fwd * this.flySpeed * dt);
+              this.camera.distance = Math.max(1.5, Math.min(800, this.camera.distance * zoomFactor));
+            }
+            if (vert) {
+              this.camera.target.y += vert * Math.max(3.5, this.camera.distance * 0.4) * this.flySpeed * dt;
+            }
+            this.camera.flyMode = false;
+            this.camera.syncCameras();
+          } else {
+            const speed = Math.max(6, this.camera.distance * 0.65) * this.flySpeed * dt;
+            this.camera.moveFly(fwd, strafe, vert, speed);
+          }
           this.dirty = true;
         }
       }
