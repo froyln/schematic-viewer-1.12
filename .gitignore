@@ -5,3 +5,4 @@ dist-cli/
 public/assets-1.12/
 *.png
 !docs/*.png
+!public/assets-1.12-redstone/*.png

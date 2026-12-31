@@ -381,4 +381,65 @@ describe('1.12.2 Blockstate asset file mapping', () => {
     expect(swappedWool.name).toBe('minecraft:concrete');
     expect(swappedWool.properties.color).toBe('lime');
   });
+
+  it('resolves Xekr Redstone Tweaks 1.12 pack with 0 missing textures and accurate redstone states', () => {
+    const models = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12-redstone/models.json'), 'utf8')
+    ) as ModelsManifest;
+    const atlas = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12-redstone/atlas.json'), 'utf8')
+    ) as AtlasManifest;
+    const resolver = new ModelResolver112(models, atlas);
+
+    // Every 1.12.2 legacy block must resolve cleanly with zero missing textures
+    const missingTex: string[] = [];
+    for (let id = 1; id <= 255; id++) {
+      if (id === 253 || id === 254) continue;
+      for (let data = 0; data < 16; data++) {
+        const st = legacyBlockTo112State(id, data);
+        const s = st.name.replace(/^minecraft:/, '');
+        if (s === 'air' || s === 'barrier' || s === 'structure_void') continue;
+        const baked = resolver.resolve(st);
+        if (baked.quads.length === 0) missingTex.push(`0-quads: ${id}:${data} ${st.name}`);
+        for (const q of baked.quads) {
+          if (q.texKey === 'missing' || !atlas.textures[q.texKey]) {
+            missingTex.push(`missing-tex: ${id}:${data} ${st.name} -> ${q.texKey}`);
+          }
+        }
+      }
+    }
+    expect(missingTex).toEqual([]);
+
+    // Redstone dust power level quad (0..15)
+    const dust7 = resolver.resolve({
+      name: 'minecraft:redstone_wire',
+      properties: { power: '7', north: 'side', south: 'side', east: 'none', west: 'none' },
+    });
+    expect(dust7.quads.some((q) => q.texKey.includes('redstone_dust_p07'))).toBe(true);
+
+    // Hopper enabled=true vs enabled=false (locked) must resolve distinct textures
+    const hopperOpen = resolver.resolve({
+      name: 'minecraft:hopper',
+      properties: { facing: 'down', enabled: 'true' },
+    });
+    const hopperLocked = resolver.resolve({
+      name: 'minecraft:hopper',
+      properties: { facing: 'down', enabled: 'false' },
+    });
+    expect(hopperOpen.quads.some((q) => q.texKey.includes('powered'))).toBe(false);
+    expect(hopperLocked.quads.some((q) => q.texKey.includes('powered'))).toBe(true);
+
+    // Dispenser triggered=false vs triggered=true must have exactly 6 cube faces (no z-fighting overlap)
+    const dispOff = resolver.resolve({
+      name: 'minecraft:dispenser',
+      properties: { facing: 'north', triggered: 'false' },
+    });
+    const dispOn = resolver.resolve({
+      name: 'minecraft:dispenser',
+      properties: { facing: 'north', triggered: 'true' },
+    });
+    expect(dispOff.quads.length).toBe(6);
+    expect(dispOn.quads.length).toBe(6);
+    expect(dispOff.quads.map((q) => q.texKey)).not.toEqual(dispOn.quads.map((q) => q.texKey));
+  });
 });

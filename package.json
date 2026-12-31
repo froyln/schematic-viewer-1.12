@@ -9,6 +9,7 @@
   },
   "scripts": {
     "assets": "node scripts/extract-1.12-assets.mjs",
+    "assets:redstone": "node scripts/extract-redstone-tweaks.mjs",
     "dev": "vite",
     "build": "vite build && npm run build:cli",
     "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --outfile=dist-cli/cli.mjs --external:playwright --external:playwright-core --external:pngjs && esbuild src/mcp/server.ts --bundle --platform=node --format=esm --outfile=dist-cli/mcp.mjs --external:playwright --external:playwright-core --external:pngjs",

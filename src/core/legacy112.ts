@@ -1014,10 +1014,10 @@ export function resolve112BlockstateAsset(state: BlockState): {
       return { file: 'quartz_block', props: {} };
     }
     case 'hopper':
-      return { file: 'hopper', props: { facing: p.facing ?? 'down' } };
+      return { file: 'hopper', props: { facing: p.facing ?? 'down', enabled: p.enabled ?? 'true' } };
     case 'dispenser':
     case 'dropper':
-      return { file: short, props: { facing: p.facing ?? 'north' } };
+      return { file: short, props: { facing: p.facing ?? 'north', triggered: p.triggered ?? 'false' } };
     case 'light_weighted_pressure_plate':
     case 'heavy_weighted_pressure_plate':
       return { file: short, props: { power: String(Math.max(0, Math.min(15, Number(p.power ?? 0)))) } };
@@ -1033,6 +1033,7 @@ export function resolve112BlockstateAsset(state: BlockState): {
           east: p.east ?? 'none',
           south: p.south ?? 'none',
           west: p.west ?? 'none',
+          power: String(Math.max(0, Math.min(15, Number(p.power ?? 0)))),
         },
       };
     default:

@@ -92,6 +92,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 }
 
 let cachedAssetsPromise: Promise<LoadedAssets112> | null = null;
+let cachedRedstoneTweaksPromise: Promise<LoadedAssets112> | null = null;
 
 export function loadAssets112(baseUrl = './assets-1.12'): Promise<LoadedAssets112> {
   if (!cachedAssetsPromise) {
@@ -108,6 +109,32 @@ export function loadAssets112(baseUrl = './assets-1.12'): Promise<LoadedAssets11
     })();
   }
   return cachedAssetsPromise;
+}
+
+/**
+ * Lazily loads the Xekr BlockStateSync 1.12.2 Redstone Tweaks pack (atlas + blockstate/model overrides),
+ * reusing item icons and lang strings from the base 1.12.2 assets.
+ */
+export function loadRedstoneTweaksAssets112(
+  baseAssets: LoadedAssets112,
+  packUrl = './assets-1.12-redstone'
+): Promise<LoadedAssets112> {
+  if (!cachedRedstoneTweaksPromise) {
+    cachedRedstoneTweaksPromise = (async () => {
+      const [atlas, models, atlasImage] = await Promise.all([
+        fetch(`${packUrl}/atlas.json`).then((r) => r.json() as Promise<AtlasManifest>),
+        fetch(`${packUrl}/models.json`).then((r) => r.json() as Promise<ModelsManifest>),
+        loadImage(`${packUrl}/atlas.png`),
+      ]);
+      return {
+        ...baseAssets,
+        atlas,
+        atlasImage,
+        models,
+      };
+    })();
+  }
+  return cachedRedstoneTweaksPromise;
 }
 
 const DYE_NAMES_112 = [

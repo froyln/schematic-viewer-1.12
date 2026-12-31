@@ -182,6 +182,13 @@ export class Software2DRendererBackend implements RendererBackend {
     this.syncCanvasResolution();
   }
 
+  setAssets(assets: LoadedAssets112): void {
+    this.atlasImg = assets.atlasImage;
+    this.tileCache.clear();
+    this.avgColorCache.clear();
+    this.initAtlasPixels();
+  }
+
   setGeometry(geom: BuiltSceneGeometry): void {
     this.quads = geom.softwareQuads;
     const n = this.quads.length;

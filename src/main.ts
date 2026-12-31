@@ -17,7 +17,7 @@ import {
   type ReplacementTargetOption,
   type SliceBounds,
 } from './core';
-import { loadAssets112, type LoadedAssets112 } from './renderer/assets';
+import { loadAssets112, loadRedstoneTweaksAssets112, type LoadedAssets112 } from './renderer/assets';
 import type { CameraConfig, CameraPreset } from './renderer/camera';
 import { renderInventoriesSheetToDataUrl } from './renderer/inventoryCanvas';
 import { createMaterialIconElement } from './renderer/itemIconHelper';
@@ -55,6 +55,7 @@ export interface SchemViewerGlobalApi {
   getBackend(): BackendMode;
   setStudio(partial: Partial<StudioSettings>): StudioSettings;
   getStudio(): StudioSettings;
+  setRedstoneTweaks(enabled: boolean): Promise<boolean>;
   setPreset(preset: CameraPreset): void;
   setCamera(cfg: Partial<CameraConfig>): void;
   setSlice(partial: Partial<SliceBounds>): void;
@@ -109,6 +110,7 @@ if (isHeadless) {
 const modal = new InventoryModalController();
 let engine: SchematicViewerEngine | null = null;
 let assetsRef: LoadedAssets112 | null = null;
+let vanillaAssetsRef: LoadedAssets112 | null = null;
 let currentLoaded: LoadedSchematic | null = null;
 let originalPalette: BlockState[] = [];
 let activeReplacements: BlockReplacementRule[] = [];
@@ -224,10 +226,12 @@ const btnOrtho = document.getElementById('btn-ortho')!;
 const btnGrid = document.getElementById('btn-grid')!;
 const btnAxes = document.getElementById('btn-axes')!;
 const btnContainers = document.getElementById('btn-containers')!;
+const btnRedstoneTweaks = document.getElementById('btn-redstone-tweaks')!;
 
 // Studio sliders & toggles
 const chkShadows = document.getElementById('chk-shadows') as HTMLInputElement;
 const chkEmissive = document.getElementById('chk-emissive') as HTMLInputElement;
+const chkRedstoneTweaks = document.getElementById('chk-redstone-tweaks') as HTMLInputElement;
 const sliderSunAz = document.getElementById('slider-sun-az') as HTMLInputElement;
 const sliderSunEl = document.getElementById('slider-sun-el') as HTMLInputElement;
 const sliderAo = document.getElementById('slider-ao') as HTMLInputElement;
@@ -1138,6 +1142,8 @@ function syncPreferencesUI(): void {
   btnNavModeBlender.classList.toggle('active', mode === 'blender');
   btnNavMode.textContent = mode === 'blender' ? 'Blender' : 'MC Fly';
   btnNavMode.classList.toggle('active', mode === 'blender');
+  chkRedstoneTweaks.checked = userPrefs.redstoneTweaks;
+  btnRedstoneTweaks.classList.toggle('active', userPrefs.redstoneTweaks);
   navModeDescEl.textContent =
     mode === 'blender'
       ? `Blender Static Mode: Left/Middle drag orbits around the build pivot, Right or Shift+drag pans, Scroll zooms. ${formatKeyCode(hk.flyLeft)}/${formatKeyCode(hk.flyRight)} orbit, ${formatKeyCode(hk.flyForward)}/${formatKeyCode(hk.flyBackward)} zoom, ${formatKeyCode(hk.flyUp)}/${formatKeyCode(hk.flyDown)} raise/lower pivot. Numpad 1/3/7/5 snap views.`
@@ -1436,6 +1442,32 @@ async function generateExportDataUrl(): Promise<{ dataUrl: string; filename: str
   return { dataUrl, filename: `${baseName}-render.png` };
 }
 
+async function applyRedstoneTweaksPack(enabled: boolean, persist = true): Promise<boolean> {
+  if (!vanillaAssetsRef || !engine) return false;
+  try {
+    if (enabled) {
+      const rtAssets = await loadRedstoneTweaksAssets112(vanillaAssetsRef, './assets-1.12-redstone');
+      assetsRef = rtAssets;
+      engine.setAssets(rtAssets);
+    } else {
+      assetsRef = vanillaAssetsRef;
+      engine.setAssets(vanillaAssetsRef);
+    }
+    userPrefs.redstoneTweaks = enabled;
+    chkRedstoneTweaks.checked = enabled;
+    btnRedstoneTweaks.classList.toggle('active', enabled);
+    if (persist) {
+      saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed, userPrefs.redstoneTweaks);
+    }
+    return enabled;
+  } catch (err) {
+    showNotice(`Could not load Redstone Tweaks pack: ${err instanceof Error ? err.message : String(err)}`);
+    chkRedstoneTweaks.checked = false;
+    btnRedstoneTweaks.classList.remove('active');
+    return false;
+  }
+}
+
 function wireUI(): void {
   const fileInput = document.getElementById('file-input') as HTMLInputElement;
   document.getElementById('btn-open-file')!.addEventListener('click', () => fileInput.click());
@@ -1478,7 +1510,7 @@ function wireUI(): void {
 
   const setNavigationMode = (mode: NavigationMode) => {
     userPrefs.navigationMode = mode;
-    saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed);
+    saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed, userPrefs.redstoneTweaks);
     syncPreferencesUI();
   };
   btnNavModeMc.addEventListener('click', () => setNavigationMode('minecraft'));
@@ -1491,7 +1523,7 @@ function wireUI(): void {
 
   sliderFlySpeed.addEventListener('input', () => {
     userPrefs.flySpeed = Math.max(0.2, Math.min(5.0, Number(sliderFlySpeed.value) / 100));
-    saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed);
+    saveNavCookie(userPrefs.navigationMode, userPrefs.flySpeed, userPrefs.redstoneTweaks);
     syncPreferencesUI();
   });
 
@@ -1587,6 +1619,15 @@ function wireUI(): void {
   chkEmissive.addEventListener('change', () => {
     if (!engine) return;
     syncStudioUI(engine.setStudioSettings({ emissiveGlow: chkEmissive.checked }));
+  });
+  chkRedstoneTweaks.addEventListener('change', async () => {
+    const ok = await applyRedstoneTweaksPack(chkRedstoneTweaks.checked, true);
+    showToast(ok ? 'Redstone Tweaks (Xekr 1.12) enabled' : 'Vanilla 1.12.2 textures restored');
+  });
+  btnRedstoneTweaks.addEventListener('click', async () => {
+    const next = !userPrefs.redstoneTweaks;
+    const ok = await applyRedstoneTweaksPack(next, true);
+    showToast(ok ? 'Redstone Tweaks (Xekr 1.12) enabled' : 'Vanilla 1.12.2 textures restored');
   });
   sliderSunAz.addEventListener('input', () => {
     if (!engine) return;
@@ -2040,6 +2081,7 @@ function wireUI(): void {
 
 async function init(): Promise<void> {
   const assets = await loadAssets112('./assets-1.12');
+  vanillaAssetsRef = assets;
   assetsRef = assets;
   modal.setAssets(assets);
 
@@ -2102,6 +2144,10 @@ async function init(): Promise<void> {
   syncStudioUI(engine.getStudioSettings());
   syncPreferencesUI();
   wireUI();
+
+  if (params.get('redstoneTweaks') === '1' || (!isHeadless && userPrefs.redstoneTweaks)) {
+    await applyRedstoneTweaksPack(true, false);
+  }
 
   // Start inspector drawer collapsed on narrow mobile/tablet viewports so the 3D stage is unobstructed
   if (!isHeadless && window.innerWidth <= 820) {
@@ -2177,6 +2223,11 @@ window.__SCHEM_VIEWER__ = {
   },
   getStudio() {
     return engine!.getStudioSettings();
+  },
+  async setRedstoneTweaks(enabled) {
+    const ok = await applyRedstoneTweaksPack(enabled, true);
+    engine!.renderNow();
+    return ok;
   },
   setPreset(preset) {
     engine!.setPreset(preset, false);

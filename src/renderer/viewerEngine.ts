@@ -72,7 +72,8 @@ export interface EngineCallbacks {
 
 export class SchematicViewerEngine {
   readonly camera: UnifiedCameraController;
-  readonly resolver: ModelResolver112;
+  resolver: ModelResolver112;
+  assets: LoadedAssets112;
 
   private backend: RendererBackend;
   private loaded: LoadedSchematic | null = null;
@@ -124,10 +125,11 @@ export class SchematicViewerEngine {
 
   constructor(
     private readonly container: HTMLElement,
-    readonly assets: LoadedAssets112,
+    assets: LoadedAssets112,
     private readonly callbacks: EngineCallbacks = {},
     preferredBackend?: BackendMode
   ) {
+    this.assets = assets;
     this.resolver = new ModelResolver112(assets.models, assets.atlas);
     const rect = container.getBoundingClientRect();
     this.camera = new UnifiedCameraController((rect.width || 800) / Math.max(1, rect.height || 600));
@@ -257,6 +259,18 @@ export class SchematicViewerEngine {
 
   setHotkeys(map: HotkeyMap): void {
     this.hotkeys = { ...map };
+  }
+
+  /** Hot-swaps the active 1.12.2 texture & blockstate pack (e.g. Vanilla <-> Xekr Redstone Tweaks). */
+  setAssets(nextAssets: LoadedAssets112): void {
+    this.assets = nextAssets;
+    this.resolver = new ModelResolver112(nextAssets.models, nextAssets.atlas);
+    this.backend.setAssets(nextAssets);
+    if (this.loaded) {
+      this.rebuildGeometry();
+    } else {
+      this.dirty = true;
+    }
   }
 
   private setActivePreset(preset: CameraPreset | null): void {

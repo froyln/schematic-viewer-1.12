@@ -85,6 +85,7 @@ export const HOTKEY_META: HotkeyMeta[] = [
 export interface UserPreferences {
   navigationMode: NavigationMode;
   flySpeed: number; // multiplier 0.2 .. 5.0
+  redstoneTweaks: boolean;
   hotkeys: HotkeyMap;
 }
 
@@ -133,22 +134,30 @@ export function loadUserPreferences(): UserPreferences {
 
   let navigationMode: NavigationMode = 'minecraft';
   let flySpeed = 1.0;
+  let redstoneTweaks = false;
   const rawNav = getCookie(COOKIE_NAV);
   if (rawNav) {
     try {
-      const parsed = JSON.parse(rawNav) as { navigationMode?: unknown; flySpeed?: unknown };
+      const parsed = JSON.parse(rawNav) as {
+        navigationMode?: unknown;
+        flySpeed?: unknown;
+        redstoneTweaks?: unknown;
+      };
       if (parsed.navigationMode === 'blender' || parsed.navigationMode === 'minecraft') {
         navigationMode = parsed.navigationMode;
       }
       if (typeof parsed.flySpeed === 'number' && Number.isFinite(parsed.flySpeed)) {
         flySpeed = Math.max(0.2, Math.min(5.0, Math.round(parsed.flySpeed * 10) / 10));
       }
+      if (typeof parsed.redstoneTweaks === 'boolean') {
+        redstoneTweaks = parsed.redstoneTweaks;
+      }
     } catch {
       // Ignore malformed cookie
     }
   }
 
-  return { navigationMode, flySpeed, hotkeys };
+  return { navigationMode, flySpeed, redstoneTweaks, hotkeys };
 }
 
 export function saveHotkeysCookie(hotkeys: HotkeyMap): void {
@@ -162,12 +171,13 @@ export function saveHotkeysCookie(hotkeys: HotkeyMap): void {
   setCookie(COOKIE_HOTKEYS, JSON.stringify(overrides));
 }
 
-export function saveNavCookie(navigationMode: NavigationMode, flySpeed: number): void {
+export function saveNavCookie(navigationMode: NavigationMode, flySpeed: number, redstoneTweaks = false): void {
   setCookie(
     COOKIE_NAV,
     JSON.stringify({
       navigationMode,
       flySpeed: Math.max(0.2, Math.min(5.0, Math.round(flySpeed * 10) / 10)),
+      redstoneTweaks,
     })
   );
 }

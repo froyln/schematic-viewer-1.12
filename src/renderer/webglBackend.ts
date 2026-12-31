@@ -32,6 +32,7 @@ export interface RendererBackend {
   readonly kind: 'webgl' | 'software2d';
   readonly canvas: HTMLCanvasElement;
   resize(width: number, height: number, dpr?: number): void;
+  setAssets(assets: LoadedAssets112): void;
   setGeometry(geom: BuiltSceneGeometry): void;
   setSigns?(loaded: LoadedSchematic | null, slice: SliceBounds, hiddenBlocks?: Set<string>): void;
   render(camera: THREE.Camera, overlays: RenderOverlays): void;
@@ -264,6 +265,11 @@ export class WebGLRendererBackend implements RendererBackend {
   resize(width: number, height: number, dpr = window.devicePixelRatio || 1): void {
     this.renderer.setPixelRatio(Math.min(dpr, 2));
     this.renderer.setSize(Math.max(1, width), Math.max(1, height), false);
+  }
+
+  setAssets(assets: LoadedAssets112): void {
+    this.atlasTex.image = assets.atlasImage;
+    this.atlasTex.needsUpdate = true;
   }
 
   setGeometry(geom: BuiltSceneGeometry): void {
