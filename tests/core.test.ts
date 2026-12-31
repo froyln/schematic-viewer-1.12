@@ -1,18 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { zlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import {
   buildDemo112LitematicBytes,
   buildDemo112SchematicBytes,
   calcComparatorSignal112,
   getBlockAt,
+  LEGACY_ITEM_IDS_112,
   legacyBlockTo112State,
   loadSchematicFromBytes,
   nbt,
   parseNbt,
   resolve112BlockstateAsset,
+  TAG_COMPOUND,
   writeNbt,
 } from '../src/core';
+import { resolveItemIconCoords, type AtlasManifest, type ItemsAtlasManifest, type ModelsManifest } from '../src/renderer/assets';
+import { ModelResolver112 } from '../src/renderer/modelResolver';
 
 describe('NBT reader/writer', () => {
   it('round-trips gzipped NBT including LongArray and nested compounds', () => {
@@ -170,5 +175,103 @@ describe('1.12.2 Blockstate asset file mapping', () => {
       const { file } = resolve112BlockstateAsset(st);
       expect(models.blockstates[file], `Missing blockstate file "${file}" for ${st.name}`).toBeDefined();
     }
+  });
+
+  it('resolves ALL 256x16 Minecraft 1.12.2 legacy blocks with ZERO missing textures and ZERO variant mismatches', () => {
+    const models = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12/models.json'), 'utf8')
+    ) as ModelsManifest;
+    const atlas = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12/atlas.json'), 'utf8')
+    ) as AtlasManifest;
+    const resolver = new ModelResolver112(models, atlas);
+
+    const mismatches: string[] = [];
+    const missingTex: string[] = [];
+    for (let id = 1; id <= 255; id++) {
+      if (id === 253 || id === 254) continue;
+      for (let data = 0; data < 16; data++) {
+        const st = legacyBlockTo112State(id, data);
+        const s = st.name.replace(/^minecraft:/, '');
+        if (s === 'air' || s === 'barrier' || s === 'structure_void') continue;
+
+        const { file, props } = resolve112BlockstateAsset(st);
+        const bs = models.blockstates[file];
+        if (bs?.variants && !bs.variants.normal && !bs.variants[''] && !(props.__variantKey && bs.variants[props.__variantKey])) {
+          const exact = Object.keys(bs.variants).some((vKey) =>
+            vKey.split(',').every((pair) => {
+              const [pk, pv] = pair.split('=');
+              return props[pk] === pv;
+            })
+          );
+          if (!exact) mismatches.push(`${id}:${data} (${st.name} -> ${file})`);
+        }
+
+        const baked = resolver.resolve(st);
+        if (baked.quads.length === 0) missingTex.push(`0-quads: ${id}:${data} ${st.name}`);
+        for (const q of baked.quads) {
+          if (q.texKey === 'missing' || !atlas.textures[q.texKey]) {
+            missingTex.push(`missing-tex: ${id}:${data} ${st.name} -> ${q.texKey}`);
+          }
+        }
+      }
+    }
+
+    expect(mismatches).toEqual([]);
+    expect(missingTex).toEqual([]);
+  });
+
+  it('resolves ALL 1.12.2 legacy item IDs to non-missing item icons', () => {
+    const itemsAtlas = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../public/assets-1.12/items-atlas.json'), 'utf8')
+    ) as ItemsAtlasManifest;
+    const miss = itemsAtlas.icons.missing;
+    const missingItems: string[] = [];
+    for (const [id, name] of Object.entries(LEGACY_ITEM_IDS_112)) {
+      const c = resolveItemIconCoords(name, 0, itemsAtlas);
+      if (c[0] === miss[0] && c[1] === miss[1]) {
+        missingItems.push(`${id}:${name}`);
+      }
+    }
+    expect(missingItems).toEqual([]);
+  });
+
+  it('handles zlib-compressed NBT, submerged 2-high water, flower pot TileEntities, and id-less signs', () => {
+    // 1. Zlib NBT
+    const rawUncompressed = writeNbt('Z', { v: nbt.int(42) }, false);
+    const zlibBytes = zlibSync(rawUncompressed);
+    expect(parseNbt(zlibBytes).value.v).toBe(42);
+
+    // 2. Submerged water (2-high) + flower pot with fern + id-less sign
+    const W = 3, H = 2, L = 1;
+    const blocks = new Uint8Array(W * H * L);
+    const data = new Uint8Array(W * H * L);
+    const set = (x: number, y: number, id: number, d = 0) => {
+      blocks[(y * L + 0) * W + x] = id;
+      data[(y * L + 0) * W + x] = d;
+    };
+    set(0, 0, 9, 0); // bottom water
+    set(0, 1, 9, 0); // top water -> bottom water should become level=8 (full height)
+    set(1, 0, 140, 0); // flower_pot with fern TileEntity
+    set(2, 0, 63, 0); // standing_sign without TileEntity id
+
+    const schemBytes = writeNbt('Schematic', {
+      Width: nbt.short(W),
+      Height: nbt.short(H),
+      Length: nbt.short(L),
+      Blocks: nbt.byteArray(blocks),
+      Data: nbt.byteArray(data),
+      TileEntities: nbt.list(TAG_COMPOUND, [
+        nbt.compound({ id: nbt.string('minecraft:flower_pot'), x: nbt.int(1), y: nbt.int(0), z: nbt.int(0), Item: nbt.string('minecraft:tallgrass'), Data: nbt.int(2) }),
+        nbt.compound({ x: nbt.int(2), y: nbt.int(0), z: nbt.int(0), Text1: nbt.string('No-ID Sign') }),
+      ]),
+      Entities: nbt.list(TAG_COMPOUND, []),
+    });
+
+    const loaded = loadSchematicFromBytes(schemBytes, 'edge.schematic');
+    expect(getBlockAt(loaded.schematic, 0, 0, 0).properties.level).toBe('8');
+    expect(getBlockAt(loaded.schematic, 1, 0, 0).properties.contents).toBe('fern');
+    expect(loaded.signs.length).toBe(1);
+    expect(loaded.signs[0].lines[0]).toBe('No-ID Sign');
   });
 });
