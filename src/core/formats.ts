@@ -74,7 +74,7 @@ function parseLegacySchematic(root: NbtCompound, fileName: string): Schematic {
 
   const rawBlocks = root.Blocks as Int8Array | Uint8Array | undefined;
   const rawData = root.Data as Int8Array | Uint8Array | undefined;
-  const rawAdd = root.AddBlocks as Int8Array | Uint8Array | undefined;
+  const rawAdd = (root.AddBlocks ?? root.Add) as Int8Array | Uint8Array | undefined;
   if (!rawBlocks || !rawData) {
     throw new Error('Missing Blocks or Data byte arrays in .schematic');
   }

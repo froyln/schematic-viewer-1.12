@@ -540,7 +540,26 @@ export function applyActualStates112(schem: Schematic): void {
             nextProps = { ...state.properties, color: 'red' };
           }
         }
-        // 14. Repeater locked state
+        // 14. Submerged water & lava directly under same fluid -> full 16/16 block height
+        else if (s === 'water' || s === 'flowing_water' || s === 'lava' || s === 'flowing_lava') {
+          const isWater = s.includes('water');
+          const above = shortName(getOrig(x, y + 1, z).name);
+          const sameAbove = isWater
+            ? above === 'water' || above === 'flowing_water'
+            : above === 'lava' || above === 'flowing_lava';
+          if (sameAbove && state.properties.level !== '8') {
+            nextProps = { ...state.properties, level: '8' };
+          }
+        }
+        // 15. Flower pot contents from TileEntity (Item + Data) or legacy_data
+        else if (s === 'flower_pot') {
+          const te = schem.tileEntities.get(blockKey(x, y, z));
+          const contents = resolveFlowerPotContents112(te?.raw, Number(state.properties.legacy_data ?? 0));
+          if (contents !== state.properties.contents) {
+            nextProps = { ...state.properties, contents };
+          }
+        }
+        // 16. Repeater locked state
         else if (s === 'unpowered_repeater' || s === 'powered_repeater') {
           const f = state.properties.facing || 'north';
           const leftDir = rotateCCW(f);
@@ -568,4 +587,32 @@ export function applyActualStates112(schem: Schematic): void {
       }
     }
   }
+}
+
+function resolveFlowerPotContents112(teRaw: Record<string, unknown> | undefined, legacyData: number): string {
+  if (teRaw && teRaw.Item !== undefined) {
+    const item = String(teRaw.Item).replace(/^minecraft:/, '');
+    const data = Number(teRaw.Data ?? 0);
+    if (item === 'yellow_flower' || item === '37') return 'dandelion';
+    if (item === 'red_flower' || item === '38') {
+      const map = ['rose', 'blue_orchid', 'allium', 'houstonia', 'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy'];
+      return map[data] ?? 'rose';
+    }
+    if (item === 'sapling' || item === '6') {
+      const map = ['oak_sapling', 'spruce_sapling', 'birch_sapling', 'jungle_sapling', 'acacia_sapling', 'dark_oak_sapling'];
+      return map[data] ?? 'oak_sapling';
+    }
+    if (item === 'red_mushroom' || item === '40') return 'mushroom_red';
+    if (item === 'brown_mushroom' || item === '39') return 'mushroom_brown';
+    if (item === 'cactus' || item === '81') return 'cactus';
+    if (item === 'deadbush' || item === '32') return 'dead_bush';
+    if ((item === 'tallgrass' || item === '31') && data === 2) return 'fern';
+    return 'empty';
+  }
+  const legacyMap: Record<number, string> = {
+    1: 'rose', 2: 'dandelion', 3: 'oak_sapling', 4: 'spruce_sapling', 5: 'birch_sapling',
+    6: 'jungle_sapling', 7: 'mushroom_red', 8: 'mushroom_brown', 9: 'cactus',
+    10: 'dead_bush', 11: 'fern', 12: 'acacia_sapling', 13: 'dark_oak_sapling',
+  };
+  return legacyMap[legacyData] ?? 'empty';
 }

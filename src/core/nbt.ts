@@ -1,4 +1,4 @@
-import { gunzipSync, gzipSync } from 'fflate';
+import { gunzipSync, gzipSync, unzlibSync } from 'fflate';
 
 export const TAG_END = 0;
 export const TAG_BYTE = 1;
@@ -171,8 +171,12 @@ export function isGzipped(data: Uint8Array): boolean {
   return data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b;
 }
 
+export function isZlibCompressed(data: Uint8Array): boolean {
+  return data.length >= 2 && data[0] === 0x78 && (data[1] === 0x01 || data[1] === 0x5e || data[1] === 0x9c || data[1] === 0xda);
+}
+
 export function parseNbt(raw: Uint8Array): NbtRoot {
-  const bytes = isGzipped(raw) ? gunzipSync(raw) : raw;
+  const bytes = isGzipped(raw) ? gunzipSync(raw) : isZlibCompressed(raw) ? unzlibSync(raw) : raw;
   const reader = new NbtReader(bytes);
   return reader.readRoot();
 }

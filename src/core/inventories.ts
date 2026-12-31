@@ -545,7 +545,13 @@ export interface SignInfo {
 export function extractSigns(schem: Schematic): SignInfo[] {
   const signs: SignInfo[] = [];
   for (const te of schem.tileEntities.values()) {
-    if (te.id !== 'minecraft:sign') continue;
+    const blk = shortName(getBlockAt(schem, te.x, te.y, te.z).name);
+    const isSign =
+      te.id === 'minecraft:sign' ||
+      blk === 'standing_sign' ||
+      blk === 'wall_sign' ||
+      te.raw.Text1 !== undefined;
+    if (!isSign) continue;
     const lines = [1, 2, 3, 4].map((n) => stripFormatting(String(te.raw[`Text${n}`] ?? '')));
     if (lines.some((l) => l.trim().length > 0)) {
       signs.push({ position: [te.x, te.y, te.z], lines });

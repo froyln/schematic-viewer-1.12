@@ -544,7 +544,7 @@ export function legacyBlockTo112State(id: number, rawData: number): BlockState {
       return b('quartz_ore');
     case 154:
       return b('hopper', {
-        facing: data === 1 ? 'down' : FACING_DUNSWE[data & 7] ?? 'down',
+        facing: (data & 7) === 1 ? 'down' : FACING_DUNSWE[data & 7] ?? 'down',
         enabled: data & 8 ? 'false' : 'true',
       });
     case 155:
@@ -1020,11 +1020,11 @@ export function resolve112BlockstateAsset(state: BlockState): {
       return { file: short, props: { facing: p.facing ?? 'north' } };
     case 'light_weighted_pressure_plate':
     case 'heavy_weighted_pressure_plate':
-      return { file: short, props: { powered: Number(p.power || 0) > 0 ? 'true' : 'false' } };
+      return { file: short, props: { power: String(Math.max(0, Math.min(15, Number(p.power ?? 0)))) } };
     case 'purpur_slab':
-      return { file: 'purpur_slab', props: { half: p.half ?? 'bottom' } };
+      return { file: 'purpur_slab', props: { half: p.half ?? 'bottom', variant: 'default' } };
     case 'purpur_double_slab':
-      return { file: 'purpur_double_slab', props: {} };
+      return { file: 'purpur_double_slab', props: { variant: 'default' } };
     case 'redstone_wire':
       return {
         file: 'redstone_wire',
