@@ -179,7 +179,7 @@ export class HeadlessRenderSession {
           showAxes: options.showAxes ?? true,
           highlightContainers: options.highlightContainers ?? false,
           customHighlights: options.highlights ?? [],
-          backgroundColor: options.transparent ? null : '#0f141e',
+          backgroundColor: options.transparent ? null : '#171716',
         });
 
         if (options.camera && options.target) {

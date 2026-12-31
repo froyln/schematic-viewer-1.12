@@ -56,7 +56,7 @@ export class SchematicViewerEngine {
     containerPositions: [],
     customHighlights: [],
     hoverPos: null,
-    backgroundColor: '#0f141e',
+    backgroundColor: '#171716',
   };
 
   private inventoryByPos = new Map<string, ContainerInventory>();
@@ -321,14 +321,14 @@ export class SchematicViewerEngine {
     out.width = cols * cellW;
     out.height = headerH + rows * cellH;
     const ctx = out.getContext('2d')!;
-    ctx.fillStyle = '#0b1019';
+    ctx.fillStyle = '#171716';
     ctx.fillRect(0, 0, out.width, out.height);
 
     // Header bar with metadata and coordinate legend
-    ctx.fillStyle = '#141c2b';
+    ctx.fillStyle = '#1e1e1c';
     ctx.fillRect(0, 0, out.width, headerH);
-    ctx.fillStyle = '#f1f5f9';
-    ctx.font = 'bold 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#ecebe6';
+    ctx.font = 'bold 15px ui-monospace, SFMono-Regular, Menlo, monospace';
     const schem = this.loaded?.schematic;
     const title =
       opts.title ||
@@ -339,7 +339,7 @@ export class SchematicViewerEngine {
 
     // Axis legend on right
     const legend = 'Axes: +X East (Red)  +Y Up (Green)  +Z South (Blue)';
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#a09e94';
     ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
     const lw = ctx.measureText(legend).width;
     ctx.fillText(legend, Math.max(16, out.width - lw - 16), 27);
@@ -353,15 +353,15 @@ export class SchematicViewerEngine {
       ctx.drawImage(img, cx, cy, cellW, cellH);
 
       // Cell border & label badge
-      ctx.strokeStyle = '#334155';
+      ctx.strokeStyle = '#31312d';
       ctx.lineWidth = 2;
       ctx.strokeRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-      ctx.fillRect(cx + 10, cy + 10, 128, 26);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 13px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText(preset.toUpperCase(), cx + 18, cy + 28);
+      ctx.fillStyle = 'rgba(30, 30, 28, 0.88)';
+      ctx.fillRect(cx + 10, cy + 10, 112, 24);
+      ctx.fillStyle = '#ecebe6';
+      ctx.font = 'bold 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText(preset.toUpperCase(), cx + 18, cy + 26);
     }
 
     return out.toDataURL('image/png');

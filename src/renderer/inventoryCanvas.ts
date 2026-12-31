@@ -52,11 +52,11 @@ export function renderInventoriesSheetToDataUrl(
   ctx.imageSmoothingEnabled = false;
 
   // Background
-  ctx.fillStyle = '#0f141e';
+  ctx.fillStyle = '#171716';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   // Header
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#ecebe6';
   ctx.font = 'bold 16px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.fillText(`Container Inventories (${list.length}/${inventories.length})`, PAD, 30);
 

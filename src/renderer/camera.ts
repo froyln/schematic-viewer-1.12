@@ -71,7 +71,7 @@ export class UnifiedCameraController {
 
     const radius = Math.max(2, Math.hypot(width, height, length) * 0.55);
     const fovRad = (this.fov * Math.PI) / 180;
-    this.distance = Math.max(4, (radius / Math.sin(fovRad * 0.5)) * 0.92);
+    this.distance = Math.max(4, (radius / Math.sin(fovRad * 0.5)) * 1.04);
 
     this.applyPresetAngles(preset);
     this.flyMode = false;
